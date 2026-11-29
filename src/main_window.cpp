@@ -14,7 +14,7 @@
 #include <vector>
 
 #ifndef LUNDUKE_VIDEO_VERSION
-#define LUNDUKE_VIDEO_VERSION "0.1.0"
+#define LUNDUKE_VIDEO_VERSION "1.1.0"
 #endif
 
 namespace {
@@ -690,7 +690,7 @@ void MainWindow::show_about() {
     dialog.set_program_name("Lunduke Video");
     dialog.set_version(LUNDUKE_VIDEO_VERSION);
     dialog.set_comments("A simple, light, fast video player for LCOS.");
-    dialog.set_copyright("Copyright LCOS");
+    dialog.set_copyright("Copyright 2026 Bryan Lunduke");
     dialog.set_license_type(Gtk::LICENSE_GPL_3_0);
     dialog.set_website("https://lunduke.com");
     dialog.set_logo_icon_name("org.lunduke.LundukeVideo");

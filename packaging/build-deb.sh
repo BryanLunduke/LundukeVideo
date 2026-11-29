@@ -1,9 +1,10 @@
 #!/bin/sh
-# Build lunduke-video_0.1.0-1_amd64.deb into packaging/debs/ (repo-local).
+# Build lunduke-video_<debian-version>_amd64.deb into packaging/debs/ (repo-local).
+# The package version is taken from debian/changelog (dpkg-parsechangelog -S Version).
 #
 # Build-Depends for this script (it is not a dpkg-buildpackage source package):
 # meson, ninja-build, g++, pkg-config, libgtkmm-3.0-dev, libmpv-dev,
-# libepoxy-dev, libx11-dev, plus xvfb and xauth.
+# libepoxy-dev, libx11-dev, dpkg-dev, plus xvfb and xauth.
 set -eu
 
 # Match the other LCOS apps: a package build has a display available. If the
@@ -27,21 +28,41 @@ if [ -z "${CXX:-}" ]; then
 fi
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
-VERSION="0.1.0-1"
-PKGNAME="lunduke-video_${VERSION}_amd64"
-BUILD="$ROOT/build"
-DEST="$ROOT/packaging/src/lunduke-video"
-DEB_DIR="$ROOT/packaging/debs"
+# A private temp directory. Do not delete $ROOT/build; that is a developer's
+# meson tree, and `rm -rf` of it is not safe.
+BUILD="$(mktemp -d "${TMPDIR:-/tmp}/lunduke-video-build.XXXXXX")"
+cleanup() {
+  rm -rf "$BUILD"
+}
+trap cleanup EXIT
 
 cd "$ROOT"
 
-rm -rf "$BUILD"
+VERSION="$(dpkg-parsechangelog -S Version)"
+PKGNAME="lunduke-video_${VERSION}_amd64"
+DEST="$ROOT/packaging/src/lunduke-video"
+DEB_DIR="$ROOT/packaging/debs"
+
+# hardening=+all: BIND_NOW (-Wl,-z,now in LDFLAGS) and FORTIFY
+# (-D_FORTIFY_SOURCE in CPPFLAGS). Meson reads these from the environment.
+export DEB_BUILD_MAINT_OPTIONS="hardening=+all"
+export CFLAGS="$(dpkg-buildflags --get CFLAGS)"
+export CXXFLAGS="$(dpkg-buildflags --get CXXFLAGS)"
+export CPPFLAGS="$(dpkg-buildflags --get CPPFLAGS)"
+export LDFLAGS="$(dpkg-buildflags --get LDFLAGS)"
+
 meson setup "$BUILD" --prefix=/usr --buildtype=release -Dstrip=true
 meson compile -C "$BUILD"
 meson test -C "$BUILD" --print-errorlogs
 
 rm -rf "$DEST"
 meson install -C "$BUILD" --destdir "$DEST"
+
+mkdir -p "$DEST/usr/share/doc/lunduke-video"
+cp "$ROOT/debian/copyright" "$DEST/usr/share/doc/lunduke-video/copyright"
+gzip -9n -c "$ROOT/debian/changelog" > "$DEST/usr/share/doc/lunduke-video/changelog.Debian.gz"
+chmod 0644 "$DEST/usr/share/doc/lunduke-video/copyright" \
+  "$DEST/usr/share/doc/lunduke-video/changelog.Debian.gz"
 
 mkdir -p "$DEST/debian"
 cp "$ROOT/debian/control" "$DEST/debian/control"
