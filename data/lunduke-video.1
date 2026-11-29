@@ -1,0 +1,40 @@
+.TH LUNDUKE-VIDEO 1 "28 November 2026" "Lunduke Video 1.1.0" "User Commands"
+.SH NAME
+lunduke-video \- simple GTK 3 video player for LCOS
+.SH SYNOPSIS
+.B lunduke-video
+[\fIFILE\fR]
+.br
+.B lunduke-video \-\-version
+.SH DESCRIPTION
+.B lunduke-video
+plays video files on the XLibre desktop.
+It is the LCOS video player: GTK 3 and libmpv, with no Qt.
+.PP
+With no
+.IR FILE ,
+the player opens an empty window.
+A path or a
+.B file://
+URI opens that file.
+.SH OPTIONS
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.I FILE
+Video file to play.
+.SH ENVIRONMENT
+.TP
+.B LUNDUKE_VIDEO_DEBUG
+When set to
+.BR 1 ,
+print playback state on standard error.
+.SH FILES
+.TP
+.I /usr/share/applications/org.lunduke.LundukeVideo.desktop
+Desktop entry.
+.SH AUTHORS
+Bryan Lunduke.
+.SH SEE ALSO
+.BR mpv (1)

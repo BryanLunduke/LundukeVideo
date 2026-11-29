@@ -1,3 +1,9 @@
+lunduke-video (1.1.0-1) unstable; urgency=medium
+
+  * LCOS 1.1 release: replaces VLC as the LCOS video player.
+
+ -- LCOS <lcos@lunduke.com>  Sun, 29 Nov 2026 04:30:00 +0000
+
 lunduke-video (0.1.0-1) unstable; urgency=medium
 
   * First working version. GTK 3 player using libmpv's OpenGL render API.

@@ -5,6 +5,7 @@
   <summary>Simple video player for LCOS</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
+  <url type="homepage">https://github.com/BryanLunduke/LundukeVideo</url>
   <description>
     <p>
       Lunduke Video plays video files with GTK 3 and libmpv. It is a light
@@ -14,6 +15,7 @@
   <launchable type="desktop-id">org.lunduke.LundukeVideo.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-11-28"/>
     <release version="0.1.0" date="2026-11-29"/>
   </releases>
 </component>

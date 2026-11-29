@@ -6,6 +6,6 @@ Icon=org.lunduke.LundukeVideo
 Terminal=false
 Type=Application
 Categories=AudioVideo;Video;Player;
-MimeType=video/mp4;video/x-matroska;video/webm;video/ogg;video/x-msvideo;video/quicktime;video/x-flv;video/x-ms-wmv;video/mpeg;video/mp2t;video/3gpp;video/3gpp2;video/x-m4v;video/x-ogm+ogg;
+MimeType=video/mp4;video/x-matroska;video/webm;video/ogg;video/x-msvideo;video/vnd.avi;video/quicktime;video/x-flv;video/x-ms-wmv;video/mpeg;video/mp2t;video/3gpp;video/3gpp2;video/x-m4v;video/x-ogm+ogg;
 StartupNotify=true
 StartupWMClass=org.lunduke.LundukeVideo

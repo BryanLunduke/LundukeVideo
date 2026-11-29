@@ -1,7 +1,7 @@
 project(
   'lunduke-video',
   'cpp',
-  version: '0.1.0',
+  version: '1.1.0',
   license: 'GPL-3.0-or-later',
   meson_version: '>=0.56.0',
   default_options: [
@@ -60,6 +60,12 @@ test(
   args: [join_paths(meson.current_build_dir(), 'lunduke-video')],
 )
 
+test(
+  'version',
+  find_program('tests/version.sh'),
+  args: [join_paths(meson.current_build_dir(), 'lunduke-video')],
+)
+
 install_data(
   'data/org.lunduke.LundukeVideo.desktop',
   install_dir: join_paths(get_option('datadir'), 'applications'),
@@ -74,3 +80,5 @@ install_data(
   'data/icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg',
   install_dir: join_paths(get_option('datadir'), 'icons/hicolor/scalable/apps'),
 )
+
+install_man('data/lunduke-video.1')

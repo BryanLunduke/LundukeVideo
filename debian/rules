@@ -12,3 +12,15 @@ build:
 
 override_dh_auto_test:
 	xvfb-run -a dh_auto_test -- --print-errorlogs
+
+# 1.1.0-1 carries a Debian revision, so the installed changelog is
+# changelog.Debian.gz. This source package is native, and dh would
+# otherwise install that file as changelog.gz.
+override_dh_installchangelogs:
+	dh_installchangelogs
+	set -e; \
+	for changelog in debian/*/usr/share/doc/lunduke-video/changelog; do \
+		if [ -f "$$changelog" ]; then \
+			mv "$$changelog" "$$(dirname "$$changelog")/changelog.Debian"; \
+		fi; \
+	done
