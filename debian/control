@@ -1,0 +1,24 @@
+Source: lunduke-video
+Section: video
+Priority: optional
+Maintainer: LCOS <lcos@lunduke.com>
+Homepage: https://lunduke.com
+Standards-Version: 4.6.2
+Build-Depends: debhelper-compat (= 13),
+ meson,
+ ninja-build,
+ g++,
+ pkg-config,
+ libgtkmm-3.0-dev,
+ libmpv-dev,
+ libepoxy-dev,
+ libx11-dev,
+ xvfb,
+ xauth
+
+Package: lunduke-video
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}, librsvg2-common, desktop-file-utils, gtk-update-icon-cache
+Description: Lunduke Video, a simple GTK 3 video player for LCOS
+ Lunduke Video plays video files on the XLibre desktop. It uses GTK 3 and
+ libmpv, with no Qt.

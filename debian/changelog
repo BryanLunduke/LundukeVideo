@@ -1,0 +1,5 @@
+lunduke-video (0.1.0-1) unstable; urgency=medium
+
+  * First working version. GTK 3 player using libmpv's OpenGL render API.
+
+ -- LCOS <lcos@lunduke.com>  Sun, 29 Nov 2026 02:30:00 +0000

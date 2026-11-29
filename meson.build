@@ -1,0 +1,67 @@
+project(
+  'lunduke-video',
+  'cpp',
+  version: '0.1.0',
+  license: 'GPL-3.0-or-later',
+  meson_version: '>=0.56.0',
+  default_options: [
+    'cpp_std=c++17',
+    'warning_level=2',
+    'werror=false',
+  ],
+)
+
+# X11 only. LCOS runs the XFCE desktop on the XLibre X server.
+gtkmm_dep = dependency('gtkmm-3.0', version: '>=3.24')
+mpv_dep = dependency('mpv')
+epoxy_dep = dependency('epoxy')
+gdk_x11_dep = dependency('gdk-x11-3.0')
+
+icon_source = join_paths(meson.project_source_root(), 'data/icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg')
+icon_installed = join_paths(get_option('prefix'), get_option('datadir'), 'icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg')
+
+executable(
+  'lunduke-video',
+  files(
+    'src/main.cpp',
+    'src/application.cpp',
+    'src/main_window.cpp',
+    'src/video_area.cpp',
+    'src/player.cpp',
+  ),
+  dependencies: [gtkmm_dep, mpv_dep, epoxy_dep, gdk_x11_dep],
+  cpp_args: [
+    '-DLUNDUKE_VIDEO_VERSION="@0@"'.format(meson.project_version()),
+    '-DLUNDUKE_VIDEO_ICON_SOURCE="@0@"'.format(icon_source),
+    '-DLUNDUKE_VIDEO_ICON_INSTALLED="@0@"'.format(icon_installed),
+  ],
+  install: true,
+)
+
+test_time = executable(
+  'test_time_format',
+  files('tests/test_time_format.cpp'),
+  install: false,
+)
+test('time_format', test_time)
+
+test(
+  'no_qt',
+  find_program('tests/no_qt.sh'),
+  args: [join_paths(meson.current_build_dir(), 'lunduke-video')],
+)
+
+install_data(
+  'data/org.lunduke.LundukeVideo.desktop',
+  install_dir: join_paths(get_option('datadir'), 'applications'),
+)
+
+install_data(
+  'data/org.lunduke.LundukeVideo.metainfo.xml',
+  install_dir: join_paths(get_option('datadir'), 'metainfo'),
+)
+
+install_data(
+  'data/icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg',
+  install_dir: join_paths(get_option('datadir'), 'icons/hicolor/scalable/apps'),
+)
