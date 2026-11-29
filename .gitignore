@@ -1,0 +1,6 @@
+/build/
+/packaging/src/
+/packaging/debs/
+*.deb
+*.o
+.cache/

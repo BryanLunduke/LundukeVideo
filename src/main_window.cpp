@@ -1,0 +1,799 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "main_window.hpp"
+
+#include "debug.hpp"
+#include "time_format.hpp"
+
+#include <giomm/simpleaction.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#ifndef LUNDUKE_VIDEO_VERSION
+#define LUNDUKE_VIDEO_VERSION "0.1.0"
+#endif
+
+namespace {
+
+// Only the floating chrome is styled. Everything else stays on the GTK theme
+// (Clearlooks-Phenix on LCOS).
+const char *kOverlayCss = R"CSS(
+.lv-overlay {
+  background-color: rgba(20, 20, 20, 0.72);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.lv-chip {
+  background-color: rgba(20, 20, 20, 0.72);
+  border-radius: 6px;
+  padding: 4px 10px;
+}
+.lv-overlay label,
+.lv-chip label {
+  color: #f5f5f5;
+}
+.lv-overlay button {
+  color: #f5f5f5;
+  background-image: none;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.lv-overlay button:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+.lv-overlay scale trough {
+  background-color: rgba(255, 255, 255, 0.28);
+  border-radius: 3px;
+  min-height: 6px;
+}
+.lv-overlay scale highlight {
+  background-color: #ffffff;
+  border-radius: 3px;
+}
+.lv-overlay scale slider {
+  background-color: #ffffff;
+  min-width: 14px;
+  min-height: 14px;
+}
+)CSS";
+
+const gint64 kSeekBlockUs = 400000;
+
+}  // namespace
+
+MainWindow::MainWindow() : video_(player_) {
+    set_title("Lunduke Video");
+    set_default_size(960, 540);
+    set_icon_name("org.lunduke.LundukeVideo");
+    blank_cursor_ = Gdk::Cursor::create(Gdk::BLANK_CURSOR);
+    add_events(Gdk::POINTER_MOTION_MASK | Gdk::BUTTON_PRESS_MASK | Gdk::KEY_PRESS_MASK |
+               Gdk::STRUCTURE_MASK);
+
+    build_ui();
+    build_menu();
+    load_css();
+    add_player_actions();
+
+    state_conn_ = player_.signal_state().connect(sigc::mem_fun(*this, &MainWindow::on_player_state));
+    frame_conn_ = player_.signal_frame().connect([this] {
+        if (video_.get_realized())
+            video_.queue_render();
+    });
+
+    show_all();
+    controls_revealer_.set_reveal_child(false);
+    chip_revealer_.set_reveal_child(false);
+
+    if (auto *popup = volume_.get_popup()) {
+        popup->signal_map().connect([this] {
+            volume_open_ = true;
+            set_chrome_visible(true);
+        });
+        popup->signal_unmap().connect([this] {
+            volume_open_ = false;
+            schedule_hide();
+        });
+    }
+
+    if (!player_.ok()) {
+        show_error(player_.init_error().empty() ? "Could not start mpv." : player_.init_error());
+    } else if (!player_.gl_ready() && !player_.init_error().empty()) {
+        show_error(player_.init_error());
+    }
+
+    on_player_state();
+    video_.grab_focus();
+    signal_map().connect([this] {
+        if (lunduke_video_debug()) {
+            std::fprintf(stderr, "ui ready\n");
+            std::fflush(stderr);
+        }
+    });
+}
+
+MainWindow::~MainWindow() {
+    state_conn_.disconnect();
+    frame_conn_.disconnect();
+    hide_conn_.disconnect();
+}
+
+void MainWindow::build_ui() {
+    empty_label_.set_markup("<span size='large'>Open a video</span>");
+    empty_label_.set_halign(Gtk::ALIGN_CENTER);
+    empty_label_.get_style_context()->add_class("dim-label");
+    open_button_.set_label("Open");
+    open_button_.set_halign(Gtk::ALIGN_CENTER);
+    open_button_.signal_clicked().connect(sigc::mem_fun(*this, &MainWindow::choose_file));
+    empty_box_.set_halign(Gtk::ALIGN_CENTER);
+    empty_box_.set_valign(Gtk::ALIGN_CENTER);
+    empty_box_.pack_start(empty_label_, Gtk::PACK_SHRINK);
+    empty_box_.pack_start(open_button_, Gtk::PACK_SHRINK);
+    empty_events_.add(empty_box_);
+    // The theme background, not a custom color. Without it the event box is
+    // transparent and the black GL view shows through the empty state.
+    empty_events_.get_style_context()->add_class("background");
+    {
+        Gdk::RGBA bg;
+        if (get_style_context()->lookup_color("theme_bg_color", bg))
+            empty_events_.override_background_color(bg);
+    }
+    empty_events_.set_halign(Gtk::ALIGN_FILL);
+    empty_events_.set_valign(Gtk::ALIGN_FILL);
+    empty_events_.set_hexpand(true);
+    empty_events_.set_vexpand(true);
+
+    chip_label_.set_ellipsize(Pango::ELLIPSIZE_END);
+    chip_label_.set_max_width_chars(48);
+    chip_events_.add(chip_label_);
+    chip_events_.get_style_context()->add_class("lv-chip");
+    chip_events_.add_events(Gdk::ENTER_NOTIFY_MASK | Gdk::LEAVE_NOTIFY_MASK | Gdk::POINTER_MOTION_MASK);
+    chip_revealer_.add(chip_events_);
+    chip_revealer_.set_transition_type(Gtk::REVEALER_TRANSITION_TYPE_CROSSFADE);
+    chip_revealer_.set_transition_duration(200);
+    chip_revealer_.set_halign(Gtk::ALIGN_START);
+    chip_revealer_.set_valign(Gtk::ALIGN_START);
+    chip_revealer_.set_margin_start(12);
+    chip_revealer_.set_margin_top(12);
+
+    play_image_.set_from_icon_name("media-playback-start-symbolic", Gtk::ICON_SIZE_BUTTON);
+    play_button_.set_image(play_image_);
+    play_button_.set_always_show_image(true);
+    play_button_.set_relief(Gtk::RELIEF_NONE);
+    play_button_.set_can_focus(false);
+    play_button_.set_tooltip_text("Play");
+    play_button_.signal_clicked().connect(sigc::mem_fun(*this, &MainWindow::toggle_pause));
+
+    seek_.set_range(0, 1);
+    seek_.set_increments(1, 5);
+    seek_.set_draw_value(false);
+    seek_.set_hexpand(true);
+    seek_.set_can_focus(false);
+    seek_.set_sensitive(false);
+    seek_.set_tooltip_text("Seek");
+    seek_.signal_value_changed().connect([this] {
+        if (updating_ui_ || !have_file_)
+            return;
+        seek_block_until_ = g_get_monotonic_time() + kSeekBlockUs;
+        player_.seek_absolute(seek_.get_value());
+    });
+
+    time_label_.set_text("0:00 / 0:00");
+    time_label_.set_width_chars(14);
+    time_label_.set_xalign(1.f);
+
+    volume_.set_can_focus(false);
+    volume_.set_tooltip_text("Volume");
+    volume_.set_value(100);
+    volume_.signal_value_changed().connect([this](double value) {
+        if (updating_ui_)
+            return;
+        player_.set_volume(value);
+        if (player_.muted())
+            player_.set_muted(false);
+    });
+
+    fullscreen_image_.set_from_icon_name("view-fullscreen-symbolic", Gtk::ICON_SIZE_BUTTON);
+    fullscreen_button_.set_image(fullscreen_image_);
+    fullscreen_button_.set_always_show_image(true);
+    fullscreen_button_.set_relief(Gtk::RELIEF_NONE);
+    fullscreen_button_.set_can_focus(false);
+    fullscreen_button_.set_tooltip_text("Fullscreen");
+    fullscreen_button_.signal_clicked().connect(sigc::mem_fun(*this, &MainWindow::toggle_fullscreen));
+
+    controls_.pack_start(play_button_, Gtk::PACK_SHRINK);
+    controls_.pack_start(seek_, Gtk::PACK_EXPAND_WIDGET);
+    controls_.pack_start(time_label_, Gtk::PACK_SHRINK);
+    controls_.pack_start(volume_, Gtk::PACK_SHRINK);
+    controls_.pack_start(fullscreen_button_, Gtk::PACK_SHRINK);
+    controls_events_.add(controls_);
+    controls_events_.get_style_context()->add_class("lv-overlay");
+    controls_events_.add_events(Gdk::ENTER_NOTIFY_MASK | Gdk::LEAVE_NOTIFY_MASK |
+                                Gdk::POINTER_MOTION_MASK);
+    controls_revealer_.add(controls_events_);
+    controls_revealer_.set_transition_type(Gtk::REVEALER_TRANSITION_TYPE_CROSSFADE);
+    controls_revealer_.set_transition_duration(200);
+    controls_revealer_.set_halign(Gtk::ALIGN_FILL);
+    controls_revealer_.set_valign(Gtk::ALIGN_END);
+    controls_revealer_.set_margin_start(12);
+    controls_revealer_.set_margin_end(12);
+    controls_revealer_.set_margin_bottom(12);
+
+    controls_revealer_.property_child_revealed().signal_changed().connect(
+        sigc::mem_fun(*this, &MainWindow::sync_cursor));
+
+    overlay_.add(video_);
+    overlay_.add_overlay(empty_events_);
+    overlay_.add_overlay(chip_revealer_);
+    overlay_.add_overlay(controls_revealer_);
+    add(overlay_);
+
+    video_.signal_button_press_event().connect(sigc::mem_fun(*this, &MainWindow::on_video_button));
+    empty_events_.signal_button_press_event().connect(sigc::mem_fun(*this, &MainWindow::on_video_button));
+    signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
+    video_.signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
+    empty_events_.signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
+    controls_events_.signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
+    chip_events_.signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
+    controls_events_.signal_enter_notify_event().connect(
+        sigc::bind(sigc::mem_fun(*this, &MainWindow::on_chrome_crossing), true));
+    controls_events_.signal_leave_notify_event().connect(
+        sigc::bind(sigc::mem_fun(*this, &MainWindow::on_chrome_crossing), false));
+    chip_events_.signal_enter_notify_event().connect(
+        sigc::bind(sigc::mem_fun(*this, &MainWindow::on_chrome_crossing), true));
+    chip_events_.signal_leave_notify_event().connect(
+        sigc::bind(sigc::mem_fun(*this, &MainWindow::on_chrome_crossing), false));
+
+    enable_drop(*this);
+    enable_drop(video_);
+    enable_drop(empty_events_);
+}
+
+void MainWindow::build_menu() {
+    open_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::choose_file));
+    play_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::toggle_pause));
+    fullscreen_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::toggle_fullscreen));
+    load_sub_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::choose_subtitle));
+    ontop_item_.signal_toggled().connect(sigc::mem_fun(*this, &MainWindow::toggle_on_top));
+    about_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::show_about));
+    quit_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::quit));
+
+    recent_item_.set_submenu(recent_menu_);
+    subtitle_item_.set_submenu(subtitle_menu_);
+    audio_item_.set_submenu(audio_menu_);
+
+    menu_.append(open_item_);
+    menu_.append(recent_item_);
+    menu_.append(sep_file_);
+    menu_.append(play_item_);
+    menu_.append(fullscreen_item_);
+    menu_.append(sep_playback_);
+    menu_.append(subtitle_item_);
+    menu_.append(audio_item_);
+    menu_.append(load_sub_item_);
+    menu_.append(sep_tracks_);
+    menu_.append(ontop_item_);
+    menu_.append(sep_window_);
+    menu_.append(about_item_);
+    menu_.append(quit_item_);
+    menu_.attach_to_widget(*this);
+    menu_.signal_hide().connect([this] {
+        menu_open_ = false;
+        schedule_hide();
+    });
+
+    rebuild_dynamic_menus();
+}
+
+void MainWindow::load_css() {
+    auto provider = Gtk::CssProvider::create();
+    try {
+        provider->load_from_data(kOverlayCss);
+    } catch (const Glib::Error &error) {
+        std::fprintf(stderr, "lunduke-video: css: %s\n", error.what().c_str());
+        return;
+    }
+    auto screen = Gdk::Screen::get_default();
+    if (!screen)
+        return;
+    Gtk::StyleContext::add_provider_for_screen(screen, provider,
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+void MainWindow::add_player_actions() {
+    auto add = [this](const char *name, void (MainWindow::*method)()) {
+        auto action = Gio::SimpleAction::create(name);
+        action->signal_activate().connect([this, method](const Glib::VariantBase &) { (this->*method)(); });
+        add_action(action);
+    };
+    add("open", &MainWindow::choose_file);
+    add("play-pause", &MainWindow::toggle_pause);
+    add("mute", &MainWindow::toggle_mute);
+    add("fullscreen", &MainWindow::toggle_fullscreen);
+    add("leave-fullscreen", &MainWindow::leave_fullscreen);
+    add("quit", &MainWindow::quit);
+
+    auto back = Gio::SimpleAction::create("seek-back");
+    back->signal_activate().connect([this](const Glib::VariantBase &) { seek_by(-5); });
+    add_action(back);
+    auto forward = Gio::SimpleAction::create("seek-forward");
+    forward->signal_activate().connect([this](const Glib::VariantBase &) { seek_by(5); });
+    add_action(forward);
+    auto up = Gio::SimpleAction::create("volume-up");
+    up->signal_activate().connect([this](const Glib::VariantBase &) { volume_by(5); });
+    add_action(up);
+    auto down = Gio::SimpleAction::create("volume-down");
+    down->signal_activate().connect([this](const Glib::VariantBase &) { volume_by(-5); });
+    add_action(down);
+}
+
+void MainWindow::enable_drop(Gtk::Widget &widget) {
+    std::vector<Gtk::TargetEntry> targets;
+    targets.emplace_back("text/uri-list", Gtk::TargetFlags(0), 0);
+    widget.drag_dest_set(targets, Gtk::DEST_DEFAULT_ALL, Gdk::ACTION_COPY);
+    widget.signal_drag_data_received().connect(sigc::mem_fun(*this, &MainWindow::on_drag_data));
+}
+
+void MainWindow::open_path(const std::string &input) {
+    if (input.empty())
+        return;
+    if (!player_.ok()) {
+        show_error(player_.init_error().empty() ? "Could not start mpv." : player_.init_error());
+        return;
+    }
+
+    std::string path = input;
+    if (path.compare(0, 7, "file://") == 0) {
+        try {
+            path = Gio::File::create_for_uri(path)->get_path();
+        } catch (const Glib::Error &) {
+            show_error("Could not open that location.");
+            return;
+        }
+    }
+    if (!Glib::path_is_absolute(path))
+        path = Glib::build_filename(Glib::get_current_dir(), path);
+    if (!Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR)) {
+        show_error(path + " is not a file.");
+        return;
+    }
+
+    opened_path_ = path;
+    const auto base = Glib::path_get_basename(path);
+    set_title(base + " — Lunduke Video");
+    chip_label_.set_text(base);
+    player_.load_file(path);
+    present();
+}
+
+void MainWindow::on_player_state() {
+    const bool had = have_file_;
+    const bool was_paused = was_paused_;
+    have_file_ = player_.has_file();
+    was_paused_ = player_.paused();
+
+    if (have_file_) {
+        empty_events_.hide();
+        if (!opened_path_.empty()) {
+            const auto base = Glib::path_get_basename(opened_path_);
+            set_title(base + " — Lunduke Video");
+            chip_label_.set_text(base);
+        } else if (!player_.media_title().empty()) {
+            set_title(player_.media_title() + " — Lunduke Video");
+            chip_label_.set_text(player_.media_title());
+        }
+        if (!had) {
+            try {
+                if (!opened_path_.empty())
+                    Gtk::RecentManager::get_default()->add_item(Glib::filename_to_uri(opened_path_));
+            } catch (const Glib::Error &) {
+            }
+            set_chrome_visible(true);
+            schedule_hide();
+        }
+    } else {
+        empty_events_.show();
+        set_title("Lunduke Video");
+        set_chrome_visible(false);
+        if (hide_conn_.connected())
+            hide_conn_.disconnect();
+    }
+
+    if (have_file_ && player_.paused()) {
+        set_chrome_visible(true);
+        if (hide_conn_.connected())
+            hide_conn_.disconnect();
+    } else if (have_file_ && was_paused && !player_.paused()) {
+        schedule_hide();
+    }
+
+    update_transport();
+
+    if (lunduke_video_debug()) {
+        std::fprintf(stderr, "state has=%d pause=%d pos=%.3f dur=%.3f vol=%.1f mute=%d\n",
+                     have_file_ ? 1 : 0, player_.paused() ? 1 : 0, player_.position(), player_.duration(),
+                     player_.volume(), player_.muted() ? 1 : 0);
+        std::fflush(stderr);
+    }
+
+    const std::string error = player_.take_error();
+    if (!error.empty())
+        show_error(error);
+}
+
+void MainWindow::update_transport() {
+    const bool show_play = !have_file_ || player_.paused();
+    play_image_.set_from_icon_name(show_play ? "media-playback-start-symbolic"
+                                             : "media-playback-pause-symbolic",
+                                   Gtk::ICON_SIZE_BUTTON);
+    play_button_.set_tooltip_text(show_play ? "Play" : "Pause");
+    play_item_.set_label(show_play ? "_Play" : "_Pause");
+    play_item_.set_use_underline(true);
+    fullscreen_item_.set_label(fullscreen_ ? "Leave _Fullscreen" : "_Fullscreen");
+    fullscreen_item_.set_use_underline(true);
+
+    const double duration = player_.duration();
+    const double position = std::clamp(player_.position(), 0.0, duration > 0 ? duration : 0.0);
+    time_label_.set_text(format_time(position) + " / " + format_time(duration));
+
+    updating_ui_ = true;
+    const double upper = duration > 0 ? duration : 1;
+    if (std::abs(seek_.get_adjustment()->get_upper() - upper) > 0.05)
+        seek_.set_range(0, upper);
+    if (g_get_monotonic_time() >= seek_block_until_)
+        seek_.set_value(duration > 0 ? position : 0);
+    seek_.set_sensitive(have_file_ && duration > 0);
+
+    const double shown_volume = player_.muted() ? 0 : player_.volume();
+    if (std::abs(volume_.get_value() - shown_volume) > 0.5)
+        volume_.set_value(std::clamp(shown_volume, 0.0, 100.0));
+    updating_ui_ = false;
+}
+
+void MainWindow::on_drag_data(const Glib::RefPtr<Gdk::DragContext> &, int, int,
+                              const Gtk::SelectionData &data, guint, guint) {
+    const auto uris = data.get_uris();
+    if (uris.empty())
+        return;
+    try {
+        auto file = Gio::File::create_for_uri(uris[0]);
+        const auto path = file->get_path();
+        if (!path.empty())
+            open_path(path);
+    } catch (const Glib::Error &error) {
+        show_error(error.what());
+    }
+}
+
+bool MainWindow::on_video_button(GdkEventButton *event) {
+    if (!event)
+        return false;
+    if (event->type == GDK_BUTTON_PRESS && event->button == 3) {
+        show_context_menu(reinterpret_cast<GdkEvent *>(event));
+        return true;
+    }
+    if (event->type == GDK_2BUTTON_PRESS && event->button == 1) {
+        toggle_fullscreen();
+        return true;
+    }
+    return false;
+}
+
+bool MainWindow::on_pointer_motion(GdkEventMotion *) {
+    if (!have_file_)
+        return false;
+    set_chrome_visible(true);
+    schedule_hide();
+    return false;
+}
+
+bool MainWindow::on_chrome_crossing(GdkEventCrossing *event, bool entering) {
+    if (event && event->detail == GDK_NOTIFY_INFERIOR)
+        return false;
+    pointer_over_chrome_ = entering;
+    if (entering && have_file_)
+        set_chrome_visible(true);
+    else
+        schedule_hide();
+    return false;
+}
+
+void MainWindow::choose_file() {
+    Gtk::FileChooserDialog dialog(*this, "Open Video", Gtk::FILE_CHOOSER_ACTION_OPEN);
+    dialog.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+    dialog.add_button("_Open", Gtk::RESPONSE_ACCEPT);
+    dialog.set_default_response(Gtk::RESPONSE_ACCEPT);
+
+    auto videos = Gtk::FileFilter::create();
+    videos->set_name("Video files");
+    const char *mimes[] = {"video/mp4",        "video/webm",   "video/x-matroska", "video/ogg",
+                           "video/x-msvideo",  "video/quicktime", "video/mpeg",    "video/x-flv",
+                           "video/x-ms-wmv",   "video/3gpp",   "video/3gpp2",      "video/mp2t",
+                           "video/x-m4v",      "video/x-ogm+ogg"};
+    for (const char *mime : mimes)
+        videos->add_mime_type(mime);
+    const char *patterns[] = {"*.mp4", "*.m4v", "*.mkv",  "*.webm", "*.avi", "*.mov",
+                              "*.ogv", "*.ogg", "*.mpg", "*.mpeg", "*.wmv", "*.flv",
+                              "*.ts",  "*.m2ts", "*.3gp"};
+    for (const char *pattern : patterns)
+        videos->add_pattern(pattern);
+    dialog.add_filter(videos);
+
+    auto all = Gtk::FileFilter::create();
+    all->set_name("All files");
+    all->add_pattern("*");
+    dialog.add_filter(all);
+
+    if (!opened_path_.empty())
+        dialog.set_current_folder(Glib::path_get_dirname(opened_path_));
+    if (dialog.run() == Gtk::RESPONSE_ACCEPT)
+        open_path(dialog.get_filename());
+}
+
+void MainWindow::choose_subtitle() {
+    if (!have_file_)
+        return;
+    Gtk::FileChooserDialog dialog(*this, "Load Subtitle File", Gtk::FILE_CHOOSER_ACTION_OPEN);
+    dialog.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+    dialog.add_button("_Open", Gtk::RESPONSE_ACCEPT);
+    dialog.set_default_response(Gtk::RESPONSE_ACCEPT);
+    auto filter = Gtk::FileFilter::create();
+    filter->set_name("Subtitle files");
+    const char *patterns[] = {"*.srt", "*.ass", "*.ssa", "*.vtt", "*.sub"};
+    for (const char *pattern : patterns)
+        filter->add_pattern(pattern);
+    dialog.add_filter(filter);
+    auto all = Gtk::FileFilter::create();
+    all->set_name("All files");
+    all->add_pattern("*");
+    dialog.add_filter(all);
+    if (!opened_path_.empty())
+        dialog.set_current_folder(Glib::path_get_dirname(opened_path_));
+    if (dialog.run() == Gtk::RESPONSE_ACCEPT)
+        player_.load_subtitle(dialog.get_filename());
+}
+
+void MainWindow::toggle_fullscreen() {
+    if (fullscreen_)
+        unfullscreen();
+    else
+        fullscreen();
+}
+
+void MainWindow::leave_fullscreen() {
+    if (fullscreen_)
+        unfullscreen();
+}
+
+void MainWindow::toggle_pause() {
+    player_.toggle_pause();
+}
+
+void MainWindow::seek_by(double seconds) {
+    if (!have_file_)
+        return;
+    seek_block_until_ = g_get_monotonic_time() + kSeekBlockUs;
+    player_.seek_relative(seconds);
+    set_chrome_visible(true);
+    schedule_hide();
+}
+
+void MainWindow::volume_by(double delta) {
+    const double next = std::clamp(player_.volume() + delta, 0.0, 100.0);
+    player_.set_volume(next);
+    if (player_.muted())
+        player_.set_muted(false);
+    if (have_file_) {
+        set_chrome_visible(true);
+        schedule_hide();
+    }
+}
+
+void MainWindow::toggle_mute() {
+    player_.toggle_mute();
+    if (have_file_) {
+        set_chrome_visible(true);
+        schedule_hide();
+    }
+}
+
+void MainWindow::toggle_on_top() {
+    set_keep_above(ontop_item_.get_active());
+}
+
+void MainWindow::show_about() {
+    Gtk::AboutDialog dialog;
+    dialog.set_transient_for(*this);
+    dialog.set_modal(true);
+    dialog.set_program_name("Lunduke Video");
+    dialog.set_version(LUNDUKE_VIDEO_VERSION);
+    dialog.set_comments("A simple, light, fast video player for LCOS.");
+    dialog.set_copyright("Copyright LCOS");
+    dialog.set_license_type(Gtk::LICENSE_GPL_3_0);
+    dialog.set_website("https://lunduke.com");
+    dialog.set_logo_icon_name("org.lunduke.LundukeVideo");
+    dialog.run();
+}
+
+void MainWindow::quit() {
+    close();
+}
+
+void MainWindow::show_context_menu(const GdkEvent *event) {
+    rebuild_dynamic_menus();
+    menu_.show_all();
+    menu_open_ = true;
+    menu_.popup_at_pointer(event);
+}
+
+void MainWindow::clear_menu(Gtk::Menu &menu) {
+    const auto children = menu.get_children();
+    for (auto *child : children)
+        menu.remove(*child);
+}
+
+void MainWindow::rebuild_dynamic_menus() {
+    rebuilding_menu_ = true;
+
+    clear_menu(recent_menu_);
+    std::vector<Glib::RefPtr<Gtk::RecentInfo>> recent;
+    try {
+        recent = Gtk::RecentManager::get_default()->get_items();
+    } catch (const Glib::Error &) {
+    }
+    std::sort(recent.begin(), recent.end(), [](const auto &a, const auto &b) {
+        return a->get_modified() > b->get_modified();
+    });
+    int shown = 0;
+    for (const auto &info : recent) {
+        if (shown >= 10)
+            break;
+        if (!info->exists())
+            continue;
+        const auto mime = info->get_mime_type();
+        if (mime.compare(0, 6, "video/") != 0)
+            continue;
+        const auto uri = info->get_uri();
+        auto *item = Gtk::manage(new Gtk::MenuItem(info->get_display_name()));
+        item->signal_activate().connect([this, uri] {
+            if (rebuilding_menu_)
+                return;
+            try {
+                auto file = Gio::File::create_for_uri(uri);
+                const auto path = file->get_path();
+                if (!path.empty())
+                    open_path(path);
+            } catch (const Glib::Error &) {
+            }
+        });
+        recent_menu_.append(*item);
+        ++shown;
+    }
+    if (shown == 0) {
+        auto *none = Gtk::manage(new Gtk::MenuItem("No recent videos"));
+        none->set_sensitive(false);
+        recent_menu_.append(*none);
+    }
+
+    auto fill_tracks = [this](Gtk::Menu &menu, const std::vector<Player::Track> &tracks, bool subtitles) {
+        clear_menu(menu);
+        if (tracks.empty()) {
+            auto *none = Gtk::manage(new Gtk::MenuItem(subtitles ? "No subtitle tracks" : "No audio tracks"));
+            none->set_sensitive(false);
+            menu.append(*none);
+            return;
+        }
+        Gtk::RadioMenuItem::Group group;
+        if (subtitles) {
+            bool any = false;
+            for (const auto &track : tracks)
+                any = any || track.selected;
+            auto *off = Gtk::manage(new Gtk::RadioMenuItem(group, "None"));
+            off->set_active(!any);
+            off->signal_activate().connect([this] {
+                if (!rebuilding_menu_)
+                    player_.set_subtitle_track(0);
+            });
+            menu.append(*off);
+        }
+        for (const auto &track : tracks) {
+            auto *item = Gtk::manage(new Gtk::RadioMenuItem(group, track.describe()));
+            item->set_active(track.selected);
+            const int id = track.id;
+            item->signal_activate().connect([this, id, subtitles] {
+                if (rebuilding_menu_)
+                    return;
+                if (subtitles)
+                    player_.set_subtitle_track(id);
+                else
+                    player_.set_audio_track(id);
+            });
+            menu.append(*item);
+        }
+    };
+    fill_tracks(subtitle_menu_, player_.subtitle_tracks(), true);
+    fill_tracks(audio_menu_, player_.audio_tracks(), false);
+
+    play_item_.set_sensitive(have_file_);
+    load_sub_item_.set_sensitive(have_file_);
+    rebuilding_menu_ = false;
+}
+
+void MainWindow::show_error(const std::string &message) {
+    if (message.empty())
+        return;
+    std::fprintf(stderr, "lunduke-video: %s\n", message.c_str());
+    queued_error_ = message;
+    if (error_queued_)
+        return;
+    error_queued_ = true;
+    Glib::signal_idle().connect_once([this] {
+        error_queued_ = false;
+        const std::string text = queued_error_;
+        queued_error_.clear();
+        if (text.empty())
+            return;
+        Gtk::MessageDialog dialog(*this, "Lunduke Video", false, Gtk::MESSAGE_ERROR, Gtk::BUTTONS_OK, true);
+        dialog.set_secondary_text(text);
+        dialog.run();
+    });
+}
+
+void MainWindow::set_chrome_visible(bool visible) {
+    if (!have_file_)
+        visible = false;
+    if (visible == chrome_visible_ && controls_revealer_.get_reveal_child() == visible)
+        return;
+    chrome_visible_ = visible;
+    controls_revealer_.set_reveal_child(visible);
+    chip_revealer_.set_reveal_child(visible);
+    if (lunduke_video_debug()) {
+        std::fprintf(stderr, "ui overlay=%d\n", visible ? 1 : 0);
+        std::fflush(stderr);
+    }
+    sync_cursor();
+}
+
+void MainWindow::schedule_hide() {
+    if (hide_conn_.connected())
+        hide_conn_.disconnect();
+    if (!have_file_ || player_.paused() || pointer_over_chrome_ || volume_open_ || menu_open_)
+        return;
+    hide_conn_ = Glib::signal_timeout().connect(
+        [this] {
+            if (!have_file_ || player_.paused() || pointer_over_chrome_ || volume_open_ || menu_open_)
+                return false;
+            set_chrome_visible(false);
+            return false;
+        },
+        2000);
+}
+
+void MainWindow::sync_cursor() {
+    const bool show_pointer = !have_file_ || chrome_visible_ || controls_revealer_.get_child_revealed();
+    Glib::RefPtr<Gdk::Cursor> cursor = show_pointer ? Glib::RefPtr<Gdk::Cursor>() : blank_cursor_;
+    if (get_window())
+        get_window()->set_cursor(cursor);
+    if (video_.get_realized() && video_.get_window())
+        video_.get_window()->set_cursor(cursor);
+}
+
+bool MainWindow::on_window_state_event(GdkEventWindowState *event) {
+    if (event && (event->changed_mask & GDK_WINDOW_STATE_FULLSCREEN)) {
+        fullscreen_ = (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
+        fullscreen_image_.set_from_icon_name(fullscreen_ ? "view-restore-symbolic" : "view-fullscreen-symbolic",
+                                             Gtk::ICON_SIZE_BUTTON);
+        fullscreen_button_.set_tooltip_text(fullscreen_ ? "Leave fullscreen" : "Fullscreen");
+        fullscreen_item_.set_label(fullscreen_ ? "Leave _Fullscreen" : "_Fullscreen");
+        fullscreen_item_.set_use_underline(true);
+        if (lunduke_video_debug()) {
+            std::fprintf(stderr, "ui fullscreen=%d\n", fullscreen_ ? 1 : 0);
+            std::fflush(stderr);
+        }
+    }
+    return Gtk::ApplicationWindow::on_window_state_event(event);
+}

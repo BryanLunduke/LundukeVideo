@@ -1,0 +1,102 @@
+#!/bin/sh
+# Build lunduke-video_0.1.0-1_amd64.deb into packaging/debs/ (repo-local).
+#
+# Build-Depends for this script (it is not a dpkg-buildpackage source package):
+# meson, ninja-build, g++, pkg-config, libgtkmm-3.0-dev, libmpv-dev,
+# libepoxy-dev, libx11-dev, plus xvfb and xauth.
+set -eu
+
+# Match the other LCOS apps: a package build has a display available. If the
+# caller did not provide one (including `xvfb-run -a packaging/build-deb.sh`),
+# start Xvfb instead of nesting another server.
+if [ -z "${DISPLAY:-}" ]; then
+  if ! command -v xvfb-run >/dev/null 2>&1; then
+    echo "packaging/build-deb.sh: DISPLAY is unset and xvfb-run is not installed (need xvfb and xauth)" >&2
+    exit 1
+  fi
+  exec xvfb-run -a "$0" "$@"
+fi
+
+# Some images point c++ at clang. This package is built with g++.
+if [ -z "${CXX:-}" ]; then
+  if command -v c++ >/dev/null 2>&1 && c++ --version 2>&1 | head -n 1 | grep -qi clang; then
+    if command -v g++ >/dev/null 2>&1; then
+      export CXX=g++
+    fi
+  fi
+fi
+
+ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
+VERSION="0.1.0-1"
+PKGNAME="lunduke-video_${VERSION}_amd64"
+BUILD="$ROOT/build"
+DEST="$ROOT/packaging/src/lunduke-video"
+DEB_DIR="$ROOT/packaging/debs"
+
+cd "$ROOT"
+
+rm -rf "$BUILD"
+meson setup "$BUILD" --prefix=/usr --buildtype=release -Dstrip=true
+meson compile -C "$BUILD"
+meson test -C "$BUILD" --print-errorlogs
+
+rm -rf "$DEST"
+meson install -C "$BUILD" --destdir "$DEST"
+
+mkdir -p "$DEST/debian"
+cp "$ROOT/debian/control" "$DEST/debian/control"
+
+# dpkg-shlibdeps needs debian/control in cwd.
+SHLIBS="$(
+  cd "$DEST"
+  dpkg-shlibdeps --ignore-missing-info -O \
+    -e usr/bin/lunduke-video
+)"
+# shlibs:Depends=foo, bar
+SHLIBS_DEPS="${SHLIBS#shlibs:Depends=}"
+
+# Installed-Size is KiB.
+SIZE="$(du -sk "$DEST/usr" | awk '{print $1}')"
+
+mkdir -p "$DEST/DEBIAN"
+cat > "$DEST/DEBIAN/control" << CTRL
+Package: lunduke-video
+Version: ${VERSION}
+Section: video
+Priority: optional
+Architecture: amd64
+Installed-Size: ${SIZE}
+Maintainer: LCOS <lcos@lunduke.com>
+Homepage: https://lunduke.com
+Depends: ${SHLIBS_DEPS}, librsvg2-common, desktop-file-utils, gtk-update-icon-cache
+Description: Lunduke Video, a simple GTK 3 video player for LCOS
+ Lunduke Video plays video files on the XLibre desktop. It uses GTK 3 and
+ libmpv, with no Qt.
+CTRL
+
+cat > "$DEST/DEBIAN/postinst" << 'POST'
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q /usr/share/icons/hicolor >/dev/null 2>&1 || true
+  fi
+fi
+exit 0
+POST
+chmod 0755 "$DEST/DEBIAN/postinst"
+
+(
+  cd "$DEST"
+  find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums
+)
+
+rm -rf "$DEST/debian"
+
+mkdir -p "$DEB_DIR"
+fakeroot dpkg-deb --root-owner-group --build "$DEST" "$DEB_DIR/${PKGNAME}.deb"
+
+echo "built $DEB_DIR/${PKGNAME}.deb"
