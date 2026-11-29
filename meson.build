@@ -45,6 +45,15 @@ test_time = executable(
 )
 test('time_format', test_time)
 
+gdk_dep = dependency('gdk-3.0')
+test_policy = executable(
+  'test_playback_policy',
+  files('tests/test_playback_policy.cpp'),
+  dependencies: [mpv_dep, gdk_dep],
+  install: false,
+)
+test('playback_policy', test_policy)
+
 test(
   'no_qt',
   find_program('tests/no_qt.sh'),

@@ -3,6 +3,7 @@
 #include "player.hpp"
 
 #include "debug.hpp"
+#include "playback_policy.hpp"
 
 #include <epoxy/gl.h>
 #include <epoxy/glx.h>
@@ -26,6 +27,13 @@ void set_option(mpv_handle *mpv, const char *name, const char *value, bool requi
         if (required)
             std::fprintf(stderr, "lunduke-video: cannot continue without %s\n", name);
     }
+}
+
+// Builtin-script switches are optional: mpv 0.40 has names that older libmpv
+// does not. An unknown option must not fail mpv_initialize, so each one is
+// set alone and every error is ignored.
+void set_option_ignored(mpv_handle *mpv, const char *name, const char *value) {
+    (void)mpv_set_option_string(mpv, name, value);
 }
 
 const char *node_string(const mpv_node &node) {
@@ -58,6 +66,8 @@ Player::~Player() {
     }
     wakeup_conn_.disconnect();
     redraw_conn_.disconnect();
+    // VideoArea::release_gl() frees this while the GL context is current.
+    // Reaching here with a live context means that teardown did not run.
     shutdown_gl();
     if (mpv_) {
         mpv_set_wakeup_callback(static_cast<mpv_handle *>(mpv_), nullptr, nullptr);
@@ -108,6 +118,10 @@ void Player::create_core() {
     set_option(mpv, "osd-level", "0", false);
     set_option(mpv, "config", "no", false);
     set_option(mpv, "load-scripts", "no", false);
+    for (const MpOption &option : kBuiltinScriptDisables)
+        set_option_ignored(mpv, option.name, option.value);
+    for (const MpOption &option : kBilinearScalers)
+        set_option(mpv, option.name, option.value, false);
     set_option(mpv, "input-default-bindings", "no", false);
     set_option(mpv, "input-vo-keyboard", "no", false);
     set_option(mpv, "terminal", "no", false);
@@ -133,6 +147,7 @@ void Player::create_core() {
     mpv_observe_property(mpv, 0, "volume", MPV_FORMAT_DOUBLE);
     mpv_observe_property(mpv, 0, "mute", MPV_FORMAT_FLAG);
     mpv_observe_property(mpv, 0, "idle-active", MPV_FORMAT_FLAG);
+    mpv_observe_property(mpv, 0, "eof-reached", MPV_FORMAT_FLAG);
     mpv_observe_property(mpv, 0, "media-title", MPV_FORMAT_STRING);
     mpv_observe_property(mpv, 0, "track-list", MPV_FORMAT_NODE);
 }
@@ -160,6 +175,10 @@ bool Player::init_gl(void *x11_display) {
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
 
+    // Dumb mode has to be chosen before the renderer is created. The widget's
+    // GL context is current here, so the renderer string is the one we draw with.
+    apply_software_gl_workaround();
+
     mpv_render_context *ctx = nullptr;
     const int err = mpv_render_context_create(&ctx, static_cast<mpv_handle *>(mpv_), params);
     if (err < 0) {
@@ -172,6 +191,21 @@ bool Player::init_gl(void *x11_display) {
     return true;
 }
 
+void Player::apply_software_gl_workaround() {
+    if (!mpv_)
+        return;
+    const GLubyte *renderer = glGetString(GL_RENDERER);
+    const char *text = renderer ? reinterpret_cast<const char *>(renderer) : nullptr;
+    if (!software_gl_renderer(text))
+        return;
+    const int err = mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "gpu-dumb-mode", "yes");
+    if (err < 0) {
+        std::fprintf(stderr, "lunduke-video: gpu-dumb-mode=yes failed: %s\n", mpv_error_string(err));
+        return;
+    }
+    std::fprintf(stderr, "lunduke-video: software GL renderer (%s); gpu-dumb-mode=yes\n", text);
+}
+
 void Player::shutdown_gl() {
     if (!render_)
         return;
@@ -181,14 +215,15 @@ void Player::shutdown_gl() {
     render_ = nullptr;
 }
 
-void Player::render(int width_px, int height_px) {
+bool Player::render(int width_px, int height_px) {
     if (!render_ || width_px <= 0 || height_px <= 0)
-        return;
+        return false;
 
     auto *ctx = static_cast<mpv_render_context *>(render_);
     // Required. If this is skipped, libmpv never flips to the new frame and
-    // the GLArea stays black.
-    mpv_render_context_update(ctx);
+    // the GLArea stays black. A set UPDATE flag means another redraw is due,
+    // including one that arrived while this frame was being drawn.
+    const uint64_t flags = mpv_render_context_update(ctx);
 
     GLint fbo = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
@@ -211,6 +246,7 @@ void Player::render(int width_px, int height_px) {
     };
     mpv_render_context_render(ctx, params);
     log_frame_sample(static_cast<int>(fbo), width_px, height_px);
+    return (flags & MPV_RENDER_UPDATE_FRAME) != 0;
 }
 
 void Player::log_frame_sample(int fbo, int width, int height) {
@@ -239,9 +275,23 @@ void Player::log_frame_sample(int fbo, int width, int height) {
     }
 }
 
+void Player::block_video(const std::string &message) {
+    video_blocked_ = true;
+    video_block_reason_ = message;
+    if (mpv_) {
+        const char *cmd[] = {"stop", nullptr};
+        mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    }
+    note_error(message);
+}
+
 void Player::load_file(const std::string &path) {
     if (!mpv_)
         return;
+    if (video_blocked_) {
+        note_error(video_block_reason_.empty() ? "OpenGL is not available." : video_block_reason_);
+        return;
+    }
     const char *cmd[] = {"loadfile", path.c_str(), "replace", nullptr};
     const int err = mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
     if (err < 0)
@@ -258,28 +308,53 @@ void Player::load_subtitle(const std::string &path) {
 }
 
 void Player::toggle_pause() {
-    if (!mpv_ || !has_file_)
+    if (!mpv_ || !has_file_ || video_blocked_)
         return;
+    if (pause_toggle_at(eof_, paused_) == PauseToggle::RestartAtZero) {
+        user_paused_ = false;
+        eof_ = false;
+        const char *cmd[] = {"seek", "0", eof_restart_seek_mode(), nullptr};
+        mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+        int flag = 0;
+        mpv_set_property(static_cast<mpv_handle *>(mpv_), "pause", MPV_FORMAT_FLAG, &flag);
+        paused_ = false;
+        return;
+    }
+    user_paused_ = !paused_;
     const char *cmd[] = {"cycle", "pause", nullptr};
     mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
 }
 
+void Player::resume_after_eof() {
+    eof_ = false;
+    int flag = 0;
+    mpv_set_property(static_cast<mpv_handle *>(mpv_), "pause", MPV_FORMAT_FLAG, &flag);
+    paused_ = false;
+    user_paused_ = false;
+}
+
 void Player::seek_relative(double seconds) {
-    if (!mpv_ || !has_file_)
+    if (!mpv_ || !has_file_ || video_blocked_)
         return;
+    const bool resume = resume_playback_after_seek(eof_, user_paused_);
     char buf[64];
     std::snprintf(buf, sizeof buf, "%g", seconds);
     const char *cmd[] = {"seek", buf, "relative+exact", nullptr};
     mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    if (resume)
+        resume_after_eof();
 }
 
-void Player::seek_absolute(double seconds) {
-    if (!mpv_ || !has_file_)
+void Player::seek_absolute(double seconds, bool keyframes) {
+    if (!mpv_ || !has_file_ || video_blocked_)
         return;
+    const bool resume = resume_playback_after_seek(eof_, user_paused_);
     char buf[64];
     std::snprintf(buf, sizeof buf, "%g", seconds);
-    const char *cmd[] = {"seek", buf, "absolute+exact", nullptr};
+    const char *cmd[] = {"seek", buf, absolute_seek_mode(keyframes), nullptr};
     mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    if (resume)
+        resume_after_eof();
 }
 
 void Player::set_volume(double volume) {
@@ -371,6 +446,8 @@ void Player::handle_event(void *raw) {
                 position_ = 0;
             else if (name == "duration")
                 duration_ = 0;
+            else if (name == "eof-reached")
+                eof_ = false;
             break;
         }
         if (name == "time-pos" && prop->format == MPV_FORMAT_DOUBLE && prop->data)
@@ -385,8 +462,12 @@ void Player::handle_event(void *raw) {
             muted_ = *static_cast<int *>(prop->data) != 0;
         else if (name == "idle-active" && prop->format == MPV_FORMAT_FLAG && prop->data) {
             idle_ = *static_cast<int *>(prop->data) != 0;
-            if (idle_)
+            if (idle_) {
                 has_file_ = false;
+                eof_ = false;
+            }
+        } else if (name == "eof-reached" && prop->format == MPV_FORMAT_FLAG && prop->data) {
+            eof_ = *static_cast<int *>(prop->data) != 0;
         } else if (name == "media-title" && prop->format == MPV_FORMAT_STRING && prop->data) {
             const char *text = *static_cast<char **>(prop->data);
             media_title_ = text ? text : "";
@@ -398,6 +479,8 @@ void Player::handle_event(void *raw) {
         has_file_ = true;
         idle_ = false;
         paused_ = false;
+        user_paused_ = false;
+        eof_ = false;
         refresh_tracks();
         break;
     case MPV_EVENT_END_FILE: {

@@ -3,6 +3,7 @@
 
 #include <gtkmm.h>
 
+#include "playback_policy.hpp"
 #include "player.hpp"
 #include "video_area.hpp"
 
@@ -14,6 +15,7 @@ public:
     void open_path(const std::string &path);
 
 protected:
+    bool on_key_press_event(GdkEventKey *event) override;
     bool on_window_state_event(GdkEventWindowState *event) override;
 
 private:
@@ -51,7 +53,15 @@ private:
     void schedule_hide();
     void sync_cursor();
     void update_transport();
+    void sync_fullscreen_item();
+    void ensure_render_watchdog();
+    bool playback_target_focused() const;
+    void end_seek_drag();
 
+    // Declared before video_ so the player outlives the GL widget. The render
+    // context is still released in the destructor body: gtkmm does not call
+    // on_unrealize while a C++ widget is being destroyed, and freeing it from
+    // ~Player would run with no GL context current.
     Player player_;
 
     Gtk::Overlay overlay_;
@@ -99,6 +109,7 @@ private:
     sigc::connection state_conn_;
     sigc::connection frame_conn_;
     sigc::connection hide_conn_;
+    sigc::connection render_watch_conn_;
 
     std::string opened_path_;
     bool have_file_ = false;
@@ -111,6 +122,12 @@ private:
     bool error_queued_ = false;
     bool was_paused_ = true;
     bool rebuilding_menu_ = false;
+    bool seek_held_ = false;
+    bool fullscreen_menu_valid_ = false;
+    bool fullscreen_menu_state_ = false;
+    bool time_overlay_dirty_ = false;
     gint64 seek_block_until_ = 0;
+    TransportChrome play_chrome_{};
+    std::string time_overlay_text_ = "0:00 / 0:00";
     std::string queued_error_;
 };
