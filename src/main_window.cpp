@@ -14,7 +14,7 @@
 #include <vector>
 
 #ifndef LUNDUKE_VIDEO_VERSION
-#define LUNDUKE_VIDEO_VERSION "0.1.0"
+#define LUNDUKE_VIDEO_VERSION "1.1.0"
 #endif
 
 namespace {

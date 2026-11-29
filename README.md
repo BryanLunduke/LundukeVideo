@@ -36,4 +36,4 @@ Drop a file on the window, or use Open. `lunduke-video FILE` plays that file.
 packaging/build-deb.sh
 ```
 
-That writes `packaging/debs/lunduke-video_0.1.0-1_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is the source-package skeleton (`dpkg-buildpackage`, package `lunduke-video`, version `0.1.0-1`).
+That writes `packaging/debs/lunduke-video_1.1.0-1_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is the source-package skeleton (`dpkg-buildpackage`, package `lunduke-video`, version `1.1.0-1`).
