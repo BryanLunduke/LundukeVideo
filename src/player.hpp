@@ -34,14 +34,23 @@ public:
     // Called on the GTK thread with the GL context current.
     // x11_display is the X11 Display* (XLibre). It is not used as a window.
     bool init_gl(void *x11_display);
+    // Frees the render context. The GL context must be current, except when
+    // no context was created.
     void shutdown_gl();
-    void render(int width_px, int height_px);
+    // Draws one frame. Returns true when libmpv still wants another redraw.
+    bool render(int width_px, int height_px);
+
+    // GL is unusable. Later opens are skipped and current playback is stopped.
+    void block_video(const std::string &message);
+    bool video_blocked() const { return video_blocked_; }
+    const std::string &video_block_reason() const { return video_block_reason_; }
 
     void load_file(const std::string &path);
     void load_subtitle(const std::string &path);
     void toggle_pause();
     void seek_relative(double seconds);
-    void seek_absolute(double seconds);
+    // keyframes is the fast seek used while a slider thumb is held.
+    void seek_absolute(double seconds, bool keyframes = false);
     void set_volume(double volume);
     void set_muted(bool muted);
     void toggle_mute();
@@ -67,12 +76,14 @@ public:
 
 private:
     void create_core();
+    void apply_software_gl_workaround();
     void on_mpv_events();
     void on_request_frame();
     void handle_event(void *event);
     void refresh_tracks();
     void note_error(const std::string &message);
     void log_frame_sample(int fbo, int width, int height);
+    void resume_after_eof();
 
     static void wakeup_thunk(void *data);
     static void update_thunk(void *data);
@@ -85,8 +96,13 @@ private:
 
     bool has_file_ = false;
     bool paused_ = true;
+    // True only when the user paused. EOF with keep-open also sets paused_.
+    bool user_paused_ = true;
+    bool eof_ = false;
     bool idle_ = true;
     bool muted_ = false;
+    bool video_blocked_ = false;
+    std::string video_block_reason_;
     double position_ = 0;
     double duration_ = 0;
     double volume_ = 100;

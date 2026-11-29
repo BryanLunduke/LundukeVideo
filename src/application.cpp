@@ -115,12 +115,14 @@ void App::install_icon() {
 
 void App::install_accels() {
     set_accels_for_action("win.open", {"o"});
-    set_accels_for_action("win.play-pause", {"space"});
+    // space, Return, and KP_Enter are not accelerators. The window handles
+    // them only when the video or the window itself has focus, so Tab then
+    // Return still activates the focused Open button.
     set_accels_for_action("win.seek-back", {"Left"});
     set_accels_for_action("win.seek-forward", {"Right"});
     set_accels_for_action("win.volume-up", {"Up"});
     set_accels_for_action("win.volume-down", {"Down"});
-    set_accels_for_action("win.fullscreen", {"f", "Return", "KP_Enter"});
+    set_accels_for_action("win.fullscreen", {"f"});
     set_accels_for_action("win.leave-fullscreen", {"Escape"});
     set_accels_for_action("win.mute", {"m"});
     set_accels_for_action("win.quit", {"q", "<Primary>q"});

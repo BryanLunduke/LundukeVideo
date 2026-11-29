@@ -81,7 +81,10 @@ MainWindow::MainWindow() : video_(player_) {
 
     state_conn_ = player_.signal_state().connect(sigc::mem_fun(*this, &MainWindow::on_player_state));
     frame_conn_ = player_.signal_frame().connect([this] {
-        if (video_.get_realized())
+        // Unmapped or unrealized draws are dropped, and mpv will not ask
+        // again until this one is acknowledged. realize/map and the watchdog
+        // queue another render for the request we skip here.
+        if (video_.get_realized() && video_.get_mapped() && !video_.has_error())
             video_.queue_render();
     });
 
@@ -120,6 +123,10 @@ MainWindow::~MainWindow() {
     state_conn_.disconnect();
     frame_conn_.disconnect();
     hide_conn_.disconnect();
+    render_watch_conn_.disconnect();
+    // Members are still alive and the GLArea is still realized. mpv's render
+    // context has to be freed with that GL context current.
+    video_.release_gl();
 }
 
 void MainWindow::build_ui() {
@@ -175,11 +182,27 @@ void MainWindow::build_ui() {
     seek_.set_can_focus(false);
     seek_.set_sensitive(false);
     seek_.set_tooltip_text("Seek");
+    seek_.add_events(Gdk::BUTTON_PRESS_MASK | Gdk::BUTTON_RELEASE_MASK);
+    seek_.signal_button_press_event().connect([this](GdkEventButton *event) {
+        if (event && event->button == GDK_BUTTON_PRIMARY)
+            seek_held_ = true;
+        return false;
+    });
+    seek_.signal_button_release_event().connect([this](GdkEventButton *event) {
+        if (event && event->button == GDK_BUTTON_PRIMARY)
+            end_seek_drag();
+        return false;
+    });
+    seek_.signal_grab_broken_event().connect([this](GdkEventGrabBroken *) {
+        end_seek_drag();
+        return false;
+    });
     seek_.signal_value_changed().connect([this] {
         if (updating_ui_ || !have_file_)
             return;
-        seek_block_until_ = g_get_monotonic_time() + kSeekBlockUs;
-        player_.seek_absolute(seek_.get_value());
+        // Keyframes while the thumb is held. Anything else (release is separate,
+        // and a scroll that is not a drag) uses an exact seek.
+        player_.seek_absolute(seek_.get_value(), seek_held_);
     });
 
     time_label_.set_text("0:00 / 0:00");
@@ -345,6 +368,11 @@ void MainWindow::open_path(const std::string &input) {
         show_error(player_.init_error().empty() ? "Could not start mpv." : player_.init_error());
         return;
     }
+    if (player_.video_blocked()) {
+        show_error(player_.video_block_reason().empty() ? "OpenGL is not available."
+                                                        : player_.video_block_reason());
+        return;
+    }
 
     std::string path = input;
     if (path.compare(0, 7, "file://") == 0) {
@@ -412,6 +440,7 @@ void MainWindow::on_player_state() {
     }
 
     update_transport();
+    ensure_render_watchdog();
 
     if (lunduke_video_debug()) {
         std::fprintf(stderr, "state has=%d pause=%d pos=%.3f dur=%.3f vol=%.1f mute=%d\n",
@@ -425,26 +454,75 @@ void MainWindow::on_player_state() {
         show_error(error);
 }
 
-void MainWindow::update_transport() {
-    const bool show_play = !have_file_ || player_.paused();
-    play_image_.set_from_icon_name(show_play ? "media-playback-start-symbolic"
-                                             : "media-playback-pause-symbolic",
-                                   Gtk::ICON_SIZE_BUTTON);
-    play_button_.set_tooltip_text(show_play ? "Play" : "Pause");
-    play_item_.set_label(show_play ? "_Play" : "_Pause");
-    play_item_.set_use_underline(true);
+void MainWindow::sync_fullscreen_item() {
+    if (fullscreen_menu_valid_ && fullscreen_menu_state_ == fullscreen_)
+        return;
+    fullscreen_menu_valid_ = true;
+    fullscreen_menu_state_ = fullscreen_;
     fullscreen_item_.set_label(fullscreen_ ? "Leave _Fullscreen" : "_Fullscreen");
     fullscreen_item_.set_use_underline(true);
+}
+
+void MainWindow::ensure_render_watchdog() {
+    if (render_watch_conn_.connected())
+        return;
+    if (!render_watchdog_active(have_file_, player_.paused(), player_.video_blocked()))
+        return;
+    render_watch_conn_ = Glib::signal_timeout().connect(
+        [this] {
+            if (!render_watchdog_active(have_file_, player_.paused(), player_.video_blocked()))
+                return false;
+            if (video_.get_realized() && video_.get_mapped() && !video_.has_error())
+                video_.queue_render();
+            return true;
+        },
+        kRenderWatchdogMs);
+}
+
+bool MainWindow::playback_target_focused() const {
+    const Gtk::Widget *focus = get_focus();
+    return focus == nullptr || focus == this || focus == &video_;
+}
+
+void MainWindow::end_seek_drag() {
+    const bool held = seek_held_;
+    seek_held_ = false;
+    if (held && !updating_ui_ && have_file_)
+        player_.seek_absolute(seek_.get_value(), false);
+}
+
+void MainWindow::update_transport() {
+    const bool show_play = !have_file_ || player_.paused();
+    const TransportChromeUpdate chrome = plan_transport_chrome(play_chrome_, show_play, chrome_visible_);
+    if (chrome.set_icon) {
+        play_image_.set_from_icon_name(show_play ? "media-playback-start-symbolic"
+                                                 : "media-playback-pause-symbolic",
+                                       Gtk::ICON_SIZE_BUTTON);
+    }
+    if (chrome.set_label) {
+        play_item_.set_label(show_play ? "_Play" : "_Pause");
+        play_item_.set_use_underline(true);
+    }
+    if (chrome.set_tooltip)
+        play_button_.set_tooltip_text(show_play ? "Play" : "Pause");
+    sync_fullscreen_item();
 
     const double duration = player_.duration();
     const double position = std::clamp(player_.position(), 0.0, duration > 0 ? duration : 0.0);
-    time_label_.set_text(format_time(position) + " / " + format_time(duration));
+    const std::string time_text = format_time(position) + " / " + format_time(duration);
+    const bool time_changed = time_text != time_overlay_text_;
+    if (time_changed)
+        time_overlay_text_ = time_text;
+    if (take_overlay_label_update(chrome_visible_, time_overlay_dirty_, time_changed))
+        time_label_.set_text(time_overlay_text_);
 
     updating_ui_ = true;
     const double upper = duration > 0 ? duration : 1;
     if (std::abs(seek_.get_adjustment()->get_upper() - upper) > 0.05)
         seek_.set_range(0, upper);
-    if (g_get_monotonic_time() >= seek_block_until_)
+    // Held means the pointer button is down, not a timer. Keyboard seeks still
+    // use the short block so a time-pos event cannot snap the thumb back.
+    if (!seek_held_ && g_get_monotonic_time() >= seek_block_until_)
         seek_.set_value(duration > 0 ? position : 0);
     seek_.set_sensitive(have_file_ && duration > 0);
 
@@ -748,9 +826,16 @@ void MainWindow::set_chrome_visible(bool visible) {
         visible = false;
     if (visible == chrome_visible_ && controls_revealer_.get_reveal_child() == visible)
         return;
+    const bool was_visible = chrome_visible_;
     chrome_visible_ = visible;
     controls_revealer_.set_reveal_child(visible);
     chip_revealer_.set_reveal_child(visible);
+    if (visible && !was_visible) {
+        play_chrome_.tooltip_dirty = true;
+        play_chrome_.label_dirty = true;
+        time_overlay_dirty_ = true;
+        update_transport();
+    }
     if (lunduke_video_debug()) {
         std::fprintf(stderr, "ui overlay=%d\n", visible ? 1 : 0);
         std::fflush(stderr);
@@ -782,14 +867,36 @@ void MainWindow::sync_cursor() {
         video_.get_window()->set_cursor(cursor);
 }
 
+bool MainWindow::on_key_press_event(GdkEventKey *event) {
+    // space and Return are not application accelerators. Handle them only
+    // when the video or the window itself is focused, before the window's
+    // default key handler. A focused button, such as Open, gets the key
+    // through that default handler and can activate.
+    if (event && playback_target_focused()) {
+        const bool modified =
+            (event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SUPER_MASK | GDK_META_MASK)) !=
+            0;
+        switch (playback_key_action(true, modified, event->keyval)) {
+        case PlaybackKeyAction::TogglePause:
+            toggle_pause();
+            return true;
+        case PlaybackKeyAction::ToggleFullscreen:
+            toggle_fullscreen();
+            return true;
+        case PlaybackKeyAction::Ignore:
+            break;
+        }
+    }
+    return Gtk::ApplicationWindow::on_key_press_event(event);
+}
+
 bool MainWindow::on_window_state_event(GdkEventWindowState *event) {
     if (event && (event->changed_mask & GDK_WINDOW_STATE_FULLSCREEN)) {
         fullscreen_ = (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
         fullscreen_image_.set_from_icon_name(fullscreen_ ? "view-restore-symbolic" : "view-fullscreen-symbolic",
                                              Gtk::ICON_SIZE_BUTTON);
         fullscreen_button_.set_tooltip_text(fullscreen_ ? "Leave fullscreen" : "Fullscreen");
-        fullscreen_item_.set_label(fullscreen_ ? "Leave _Fullscreen" : "_Fullscreen");
-        fullscreen_item_.set_use_underline(true);
+        sync_fullscreen_item();
         if (lunduke_video_debug()) {
             std::fprintf(stderr, "ui fullscreen=%d\n", fullscreen_ ? 1 : 0);
             std::fflush(stderr);
