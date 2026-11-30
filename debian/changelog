@@ -1,3 +1,26 @@
+lunduke-video (1.1.0-4) unstable; urgency=medium
+
+  * Seek to the start when Space is pressed at the end of a file, so an
+    external subtitle stays loaded and the current playlist item restarts.
+  * Reuse one per-user data directory when the home directory is read-only,
+    remove it on exit, and delete leftover lunduke-video-data-* folders.
+  * --help no longer says every GTK option is honored. Only --display is
+    applied.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 08:07:00 +0000
+
+lunduke-video (1.1.0-3) unstable; urgency=medium
+
+  * Scale subtitle margins for the 720 px reference, including on resize.
+  * Name the playlist entry that actually failed, and restart playback
+    when Space is pressed at the end of a file.
+  * Show every startup error, keep a pause pressed while a file is loading,
+    honor --display, and avoid the recent-files critical on a read-only home.
+  * Minimum window size, playlist ends, open-dialog folder, and non-UTF-8
+    names. Man page, metainfo, and the package description cover audio.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 06:02:59 +0000
+
 lunduke-video (1.1.0-2) unstable; urgency=medium
 
   * Fix playback after pause or end of file, one draw per frame, and

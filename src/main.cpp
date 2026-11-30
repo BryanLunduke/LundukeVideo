@@ -2,6 +2,7 @@
 
 #include "application.hpp"
 #include "launch.hpp"
+#include "recent_store.hpp"
 
 #include <gdk/gdk.h>
 
@@ -32,6 +33,16 @@ int main(int argc, char **argv) {
                      launch_help_text());
         return 1;
     }
+
+    // Gtk::Application swallows --display and still opens $DISPLAY.
+    // Set the variable before GDK reads it.
+    const std::string display = launch_display_value(argc, argv);
+    if (!display.empty())
+        g_setenv("DISPLAY", display.c_str(), TRUE);
+
+    // A read-only home makes the recent-files directory impossible to create.
+    // Do this before GTK initializes the recent manager (the file chooser does).
+    prepare_user_data_dir();
 
     // GDK snapshots the class at gtk_init, and capitalizes argv[0]. Set both
     // before the application runs so WM_CLASS is "lunduke-video".

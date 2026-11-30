@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "playback_policy.hpp"
+
 #include <glibmm/dispatcher.h>
 #include <sigc++/sigc++.h>
 
@@ -72,6 +74,8 @@ public:
     bool idle() const { return idle_; }
     bool muted() const { return muted_; }
     int playlist_count() const { return playlist_count_; }
+    // 0-based. -1 when nothing is current.
+    int playlist_pos() const { return playlist_pos_; }
     int subtitle_margin() const { return subtitle_margin_; }
     int render_count() const { return render_count_; }
     double position() const { return position_; }
@@ -103,8 +107,19 @@ private:
     void log_mpv(int err, const char *what) const;
     void log_frame_sample(int fbo, int width, int height);
     void resume_after_eof();
+    void restart_from_start();
     void sync_pause_property();
+    void refresh_end_state();
     void observe(const char *name, int format);
+    std::string playlist_filename(int64_t id);
+    void remember_start(int64_t id);
+    std::string failed_path(int64_t id);
+    struct ExternalSub {
+        std::string path;
+        bool selected = false;
+    };
+    std::vector<ExternalSub> external_subtitles() const;
+    void restore_external_subtitles();
     bool can_control() const;
     void playlist_step(bool next);
     int command_loadfile(const char *path, const char *flags, const char *options);
@@ -136,6 +151,7 @@ private:
     double duration_ = 0;
     double volume_ = 100;
     int playlist_count_ = 0;
+    int playlist_pos_ = -1;
     int subtitle_margin_ = 0;
     int rendered_w_ = 0;
     int rendered_h_ = 0;
@@ -145,6 +161,12 @@ private:
     // Path passed to the in-flight loadfile. Not shown as the open file, and
     // not eligible for Open Recent, until FILE_LOADED.
     std::string requested_path_;
+    // Space during a load that has not reached FILE_LOADED yet.
+    LoadPause load_pause_;
+    // playlist_entry_id -> path, captured at START_FILE.
+    PlaylistPathTable entry_paths_;
+    // External subtitles to put back if a restart had to reload the file.
+    std::vector<ExternalSub> restore_subs_;
     int loaded_serial_ = 0;
     std::vector<Track> audio_;
     std::vector<Track> subs_;

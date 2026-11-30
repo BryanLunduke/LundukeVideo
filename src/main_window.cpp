@@ -3,7 +3,10 @@
 #include "main_window.hpp"
 
 #include "debug.hpp"
+#include "error_queue.hpp"
 #include "launch.hpp"
+#include "media_open.hpp"
+#include "recent_store.hpp"
 #include "time_format.hpp"
 
 #include <gdk/gdkx.h>
@@ -79,6 +82,7 @@ void force_wm_class();
 MainWindow::MainWindow() : video_(player_) {
     set_title("Lunduke Video");
     set_default_size(960, 540);
+    set_size_request(kMinWindowWidth, kMinWindowHeight);
     set_icon_name("org.lunduke.LundukeVideo");
     blank_cursor_ = Gdk::Cursor::create(Gdk::BLANK_CURSOR);
     add_events(Gdk::POINTER_MOTION_MASK | Gdk::BUTTON_PRESS_MASK | Gdk::KEY_PRESS_MASK |
@@ -99,6 +103,7 @@ MainWindow::MainWindow() : video_(player_) {
     });
 
     show_all();
+    ensure_minimum_size();
     controls_revealer_.set_reveal_child(false);
     chip_revealer_.set_reveal_child(false);
 
@@ -285,6 +290,8 @@ void MainWindow::build_ui() {
     controls_revealer_.property_child_revealed().signal_changed().connect(
         sigc::mem_fun(*this, &MainWindow::sync_cursor));
     controls_events_.signal_size_allocate().connect([this](Gtk::Allocation &) { apply_subtitle_margin(); });
+    video_.signal_size_allocate().connect([this](Gtk::Allocation &) { apply_subtitle_margin(); });
+    video_.property_scale_factor().signal_changed().connect(sigc::mem_fun(*this, &MainWindow::apply_subtitle_margin));
 
     overlay_.add(video_);
     overlay_.add_overlay(empty_events_);
@@ -415,73 +422,6 @@ void MainWindow::enable_drop(Gtk::Widget &widget) {
 
 namespace {
 
-struct ResolvedMedia {
-    bool ok = false;
-    std::string target;
-    std::string local_path;
-    std::string error;
-};
-
-std::string play_failure(const std::string &name, const std::string &reason) {
-    return "Could not play \"" + name + "\": " + reason + ".";
-}
-
-// file://, sftp://, and smb:// often have a local gvfs FUSE path. http(s)
-// and unmounted network URIs are handed to mpv as-is.
-bool local_path_for_uri(const std::string &uri, std::string &path) {
-    path.clear();
-    try {
-        auto file = Gio::File::create_for_uri(uri);
-        path = file->get_path();
-    } catch (const Glib::Error &) {
-        path.clear();
-    }
-    return !path.empty() && Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR);
-}
-
-ResolvedMedia resolve_media(const std::string &input, const std::string &cwd) {
-    ResolvedMedia out;
-    if (input.empty()) {
-        out.error = play_failure("file", "empty location");
-        return out;
-    }
-    if (looks_like_uri(input)) {
-        std::string path;
-        if (local_path_for_uri(input, path)) {
-            out.ok = true;
-            out.target = path;
-            out.local_path = path;
-            return out;
-        }
-        if (input.compare(0, 7, "file://") == 0) {
-            const std::string name = path.empty() ? input : path;
-            const std::string reason =
-                path.empty() || !Glib::file_test(path, Glib::FILE_TEST_EXISTS) ? "file does not exist"
-                                                                               : "not a file";
-            out.error = play_failure(name, reason);
-            return out;
-        }
-        out.ok = true;
-        out.target = input;
-        return out;
-    }
-    std::string path = input;
-    if (!Glib::path_is_absolute(path))
-        path = Glib::build_filename(cwd.empty() ? Glib::get_current_dir() : cwd, path);
-    if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS)) {
-        out.error = play_failure(path, "file does not exist");
-        return out;
-    }
-    if (!Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR)) {
-        out.error = play_failure(path, "not a file");
-        return out;
-    }
-    out.ok = true;
-    out.target = path;
-    out.local_path = path;
-    return out;
-}
-
 bool recent_mime_is_media(const std::string &mime) {
     return (mime.size() >= 6 && mime.compare(0, 6, "video/") == 0) ||
            (mime.size() >= 6 && mime.compare(0, 6, "audio/") == 0);
@@ -551,13 +491,15 @@ void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::
             continue;
         }
         targets.push_back(media.target);
+        if (!media.local_path.empty())
+            last_local_folder_ = Glib::path_get_dirname(media.local_path);
     }
     if (targets.empty())
         return;
 
     opened_path_ = targets.front();
     const bool remote = looks_like_uri(opened_path_);
-    const auto base = remote ? opened_path_ : Glib::path_get_basename(opened_path_);
+    const auto base = media_display_name(opened_path_, remote);
     set_title(base + " — Lunduke Video");
     chip_label_.set_text(base);
     audio_title_.set_text(base);
@@ -582,7 +524,9 @@ void MainWindow::on_player_state() {
         if (!path.empty()) {
             opened_path_ = path;
             const bool remote = looks_like_uri(path);
-            const auto base = remote ? path : Glib::path_get_basename(path);
+            const auto base = media_display_name(path, remote);
+            if (!remote)
+                last_local_folder_ = Glib::path_get_dirname(path);
             if (base != shown_base_) {
                 shown_base_ = base;
                 set_title(base + " — Lunduke Video");
@@ -593,11 +537,21 @@ void MainWindow::on_player_state() {
                 remembered_serial_ = player_.loaded_serial();
                 remember_recent(path);
             }
-        } else if (!player_.media_title().empty() && player_.media_title() != shown_base_) {
-            shown_base_ = player_.media_title();
-            set_title(player_.media_title() + " — Lunduke Video");
-            chip_label_.set_text(player_.media_title());
-            audio_title_.set_text(player_.media_title());
+        } else if (!player_.media_title().empty()) {
+            std::string title = player_.media_title();
+            if (!g_utf8_validate(title.c_str(), static_cast<gssize>(title.size()), nullptr)) {
+                gchar *fixed = g_utf8_make_valid(title.c_str(), static_cast<gssize>(title.size()));
+                if (fixed) {
+                    title = fixed;
+                    g_free(fixed);
+                }
+            }
+            if (title != shown_base_) {
+                shown_base_ = title;
+                set_title(title + " — Lunduke Video");
+                chip_label_.set_text(title);
+                audio_title_.set_text(title);
+            }
         }
         if (player_.has_video())
             audio_events_.hide();
@@ -799,8 +753,7 @@ void MainWindow::choose_file() {
     all->add_pattern("*");
     dialog.add_filter(all);
 
-    if (!opened_path_.empty())
-        dialog.set_current_folder(Glib::path_get_dirname(opened_path_));
+    set_dialog_folder(dialog);
     if (dialog.run() == Gtk::RESPONSE_ACCEPT)
         open_path(dialog.get_filename());
 }
@@ -822,8 +775,7 @@ void MainWindow::choose_subtitle() {
     all->set_name("All files");
     all->add_pattern("*");
     dialog.add_filter(all);
-    if (!opened_path_.empty())
-        dialog.set_current_folder(Glib::path_get_dirname(opened_path_));
+    set_dialog_folder(dialog);
     if (dialog.run() == Gtk::RESPONSE_ACCEPT)
         player_.load_subtitle(dialog.get_filename());
 }
@@ -920,9 +872,12 @@ void MainWindow::rebuild_dynamic_menus() {
 
     clear_menu(recent_menu_);
     std::vector<Glib::RefPtr<Gtk::RecentInfo>> recent;
-    try {
-        recent = Gtk::RecentManager::get_default()->get_items();
-    } catch (const Glib::Error &) {
+    // get_default() creates the recent-files directory and CRITICALS when it cannot.
+    if (recent_files_store_writable()) {
+        try {
+            recent = Gtk::RecentManager::get_default()->get_items();
+        } catch (const Glib::Error &) {
+        }
     }
     std::sort(recent.begin(), recent.end(), [](const auto &a, const auto &b) {
         return a->get_modified() > b->get_modified();
@@ -1014,27 +969,37 @@ void MainWindow::show_error(const std::string &message, bool already_logged) {
     // Player errors are already on stderr. Logging them here printed each one twice.
     if (!already_logged)
         lv_log("lunduke-video: %s\n", message.c_str());
-    queued_error_ = message;
-    if (error_queued_)
+    if (!errors_.push(message))
         return;
-    error_queued_ = true;
+    schedule_error_dialog();
+}
+
+void MainWindow::schedule_error_dialog() {
     auto alive = alive_;
     Glib::signal_idle().connect_once([this, alive] {
         if (!alive || !*alive)
             return;
-        error_queued_ = false;
-        const std::string text = queued_error_;
-        queued_error_.clear();
-        if (text.empty())
-            return;
-        Gtk::MessageDialog dialog(*this, text, false, Gtk::MESSAGE_ERROR, Gtk::BUTTONS_OK, true);
-        dialog.run();
+        present_error_dialog();
     });
+}
+
+void MainWindow::present_error_dialog() {
+    const std::string text = errors_.take_for_dialog();
+    if (text.empty())
+        return;
+    Gtk::MessageDialog dialog(*this, text, false, Gtk::MESSAGE_ERROR, Gtk::BUTTONS_OK, true);
+    dialog.run();
+    if (errors_.dialog_closed())
+        schedule_error_dialog();
 }
 
 void MainWindow::remember_recent(const std::string &path) {
     // Only a real local path. Called after mpv reports the file loaded.
+    // Skip the recent manager entirely when its directory cannot be written.
+    // Opening it is what prints the Gtk-CRITICAL about the recent-files dir.
     if (path.empty() || path == last_recent_path_ || looks_like_uri(path))
+        return;
+    if (!recent_files_store_writable())
         return;
     if (!Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR))
         return;
@@ -1063,26 +1028,57 @@ void MainWindow::apply_subtitle_margin() {
     int margin = 0;
     if (have_file_ && chrome_visible_) {
         const int scale = std::max(1, video_.get_scale_factor());
-        int bar = controls_events_.get_allocated_height();
-        if (bar < 8)
-            bar = 56;
         const int extra = controls_revealer_.get_margin_bottom() + 8;
-        margin = (bar + extra) * scale;
-        const int limit = std::max(0, video_.get_allocated_height() * scale / 3);
-        if (limit > 0 && margin > limit)
-            margin = limit;
+        // sub-margin-y is scaled against a 720 px reference, not device pixels.
+        // Recomputed from the video area's device height so a resize (and a
+        // scale-factor change) keeps the line above the bar.
+        margin = subtitle_margin_mpv(controls_events_.get_allocated_height(), extra, scale,
+                                     video_.get_allocated_height());
     }
     player_.set_subtitle_margin(margin);
 }
 
 void MainWindow::sync_playlist_actions() {
-    const bool multi = have_file_ && player_.playlist_count() > 1;
-    next_item_.set_sensitive(multi);
-    prev_item_.set_sensitive(multi);
+    bool prev = false;
+    bool next = false;
+    playlist_step_enabled(have_file_, player_.playlist_pos(), player_.playlist_count(), prev, next);
+    next_item_.set_sensitive(next);
+    prev_item_.set_sensitive(prev);
     if (next_action_)
-        next_action_->set_enabled(multi);
+        next_action_->set_enabled(next);
     if (prev_action_)
-        prev_action_->set_enabled(multi);
+        prev_action_->set_enabled(prev);
+}
+
+void MainWindow::ensure_minimum_size() {
+    Gtk::Requisition min_size;
+    Gtk::Requisition natural;
+    controls_.get_preferred_size(min_size, natural);
+    const int chrome = natural.width + controls_revealer_.get_margin_start() +
+                       controls_revealer_.get_margin_end();
+    const int width = std::max(kMinWindowWidth, chrome);
+    const int height = std::max(kMinWindowHeight, natural.height + controls_revealer_.get_margin_bottom() + 24);
+    set_size_request(width, height);
+}
+
+void MainWindow::set_dialog_folder(Gtk::FileChooser &dialog) const {
+    const bool local = !opened_path_.empty() && !looks_like_uri(opened_path_);
+    const std::string current = local ? Glib::path_get_dirname(opened_path_) : std::string();
+    const bool current_ok = local && Glib::file_test(current, Glib::FILE_TEST_IS_DIR);
+    const bool last_ok =
+        !last_local_folder_.empty() && Glib::file_test(last_local_folder_, Glib::FILE_TEST_IS_DIR);
+    std::string videos;
+    try {
+        videos = Glib::get_user_special_dir(Glib::USER_DIRECTORY_VIDEOS);
+    } catch (const Glib::Error &) {
+        videos.clear();
+    }
+    const bool videos_ok = !videos.empty() && Glib::file_test(videos, Glib::FILE_TEST_IS_DIR);
+    const std::string home = Glib::get_home_dir();
+    const std::string folder =
+        choose_open_folder(local, current, current_ok, last_local_folder_, last_ok, videos, videos_ok, home);
+    if (!folder.empty())
+        dialog.set_current_folder(folder);
 }
 
 void MainWindow::set_chrome_visible(bool visible) {

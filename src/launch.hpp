@@ -76,6 +76,11 @@ inline LaunchRequest parse_launch_args(int argc, char **argv) {
             request.version = true;
             return request;
         }
+        if (!positional && std::strcmp(arg, "-") == 0) {
+            // Stdin is not a file mpv is given. Resolved later with a clear error.
+            request.items.emplace_back(arg);
+            continue;
+        }
         if (!positional && arg[0] == '-') {
             bool takes_value = false;
             if (launcher_passthrough_option(arg, takes_value)) {
@@ -91,6 +96,34 @@ inline LaunchRequest parse_launch_args(int argc, char **argv) {
     return request;
 }
 
+// GTK reads DISPLAY when the toolkit starts, and Gtk::Application consumes
+// --display without applying it. The value is applied to the environment
+// before that happens. Empty when the option is absent.
+inline std::string launch_display_value(int argc, char **argv) {
+    if (!argv)
+        return {};
+    bool positional = false;
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i] ? argv[i] : "";
+        if (!positional && std::strcmp(arg, "--") == 0) {
+            positional = true;
+            continue;
+        }
+        if (positional)
+            continue;
+        if (std::strcmp(arg, "--display") == 0) {
+            if (i + 1 < argc && argv[i + 1] && argv[i + 1][0] != '\0')
+                return argv[i + 1];
+            return {};
+        }
+        const std::string text(arg);
+        const std::string prefix = "--display=";
+        if (text.compare(0, prefix.size(), prefix) == 0)
+            return text.substr(prefix.size());
+    }
+    return {};
+}
+
 inline const char *launch_help_text() {
     return
         "Usage: lunduke-video [OPTION]... [FILE|URL]...\n"
@@ -99,10 +132,14 @@ inline const char *launch_help_text() {
         "the rest are queued. Next and Previous move through that playlist.\n"
         "\n"
         "FILE may be a path or a URI (file, http, https, sftp, smb).\n"
+        "Reading from standard input (-) is not supported.\n"
         "An unknown option prints this help and exits.\n"
+        "--display DISPLAY selects the X display. Other GTK options are not applied.\n"
         "\n"
         "Options:\n"
         "  -h, --help     Show this help and exit\n"
         "  --version      Show the version and exit\n"
+        "  --display DISPLAY\n"
+        "                 X display to use\n"
         "  --             Treat the remaining arguments as files\n";
 }

@@ -5,6 +5,8 @@
 #include <gdk/gdkkeysyms.h>
 #include <mpv/client.h>
 
+#include "../src/error_queue.hpp"
+
 #include <clocale>
 #include <cstddef>
 #include <cstring>
@@ -51,12 +53,27 @@ static void test_software_renderer() {
 static void test_seek_and_eof() {
     expect_str(absolute_seek_mode(true), "absolute+keyframes", "drag seek");
     expect_str(absolute_seek_mode(false), "absolute+exact", "release seek");
-    expect_str(eof_restart_seek_mode(), "absolute", "eof restart seek");
+    expect_str(eof_restart_seek_mode(), "absolute", "eof restart seeks to 0");
 
     expect(pause_toggle_at(true, true) == PauseToggle::RestartAtZero, "play at eof");
     expect(pause_toggle_at(true, false) == PauseToggle::Cycle, "pause during eof tail");
     expect(pause_toggle_at(false, true) == PauseToggle::Cycle, "play when paused");
     expect(pause_toggle_at(false, false) == PauseToggle::Cycle, "pause while playing");
+
+    expect(playback_at_eof(true, false, 0, 10), "eof-reached");
+    expect(playback_at_eof(false, true, 0, 10), "idle-active");
+    expect(playback_at_eof(false, false, 10, 10), "position at duration");
+    expect(playback_at_eof(false, false, 10.5, 10), "position past duration");
+    expect(!playback_at_eof(false, false, 9.9, 10), "still before the end");
+    expect(!playback_at_eof(false, false, 0, 0), "unknown duration is not eof");
+    expect(!playback_at_eof(false, false, 1, 0), "position without a duration");
+    expect(pause_toggle_at(playback_at_eof(false, false, 12, 12), true) == PauseToggle::RestartAtZero,
+           "space at a seek-to-end restarts");
+    expect(pause_toggle_at(playback_at_eof(false, true, 1, 12), true) == PauseToggle::RestartAtZero,
+           "space while idle restarts");
+    expect(pause_toggle_at(playback_at_eof(false, false, 12, 12), false) == PauseToggle::Cycle,
+           "playing at the end still toggles");
+    expect(kMinWindowWidth >= 480 && kMinWindowHeight >= 270, "minimum window");
 
     expect(resume_playback_after_seek(true, false), "seek away from eof resumes");
     expect(!resume_playback_after_seek(true, true), "user pause stays paused");
@@ -133,6 +150,105 @@ static void test_loadfile_shape() {
     expect(queued.args[4] == nullptr, "append terminator");
 }
 
+static void expect_int(int got, int want, const char *label) {
+    if (got != want) {
+        std::cerr << label << ": got " << got << " want " << want << "\n";
+        ++failures;
+    }
+}
+
+static void test_subtitle_margin() {
+    // bar 48 + extra 20 = 68 logical pixels. mpv draws
+    // value * (device_height / 720), so the property is value = pixels * 720 / height.
+    expect_int(subtitle_margin_mpv(48, 20, 1, 720), 68, "1280x720");
+    expect_int(subtitle_margin_mpv(48, 20, 1, 1080), 45, "1920x1080");
+    expect_int(subtitle_margin_mpv(48, 20, 1, 540), 91, "960x540");
+    expect_int(subtitle_margin_mpv(48, 20, 1, 320), 153, "560x320");
+    // HiDPI: both the bar and the video height are in device pixels, so the
+    // property matches the same logical height at scale 1. A raw device-pixel
+    // margin at scale 2 and 540 px would be 136, which sits under the bar.
+    expect_int(subtitle_margin_mpv(48, 20, 2, 540), 91, "960x540 scale 2");
+    expect_int(subtitle_margin_mpv(48, 20, 2, 320), 153, "560x320 scale 2");
+    expect_int(subtitle_margin_mpv(48, 20, 2, 720), 68, "1280x720 scale 2");
+    expect_int(subtitle_margin_mpv(48, 20, 2, 1080), 45, "1920x1080 scale 2");
+    expect_int(subtitle_margin_mpv(0, 20, 1, 0), 0, "no allocation yet");
+    // Unallocated bar uses the 56 px stand-in. 76 * 720 / 720 = 76.
+    expect_int(subtitle_margin_mpv(0, 20, 1, 720), 76, "default bar at 720");
+    // Cap at one third of the device height before the 720 scaling.
+    expect_int(subtitle_margin_mpv(10000, 0, 1, 720), 240, "cap at one third");
+}
+
+static void test_load_pause_and_playlist() {
+    LoadPause pause;
+    pause.begin();
+    expect(pause.toggle(false), "space during load is remembered");
+    expect(pause.take_loaded_pause(), "file loads paused");
+    expect(!pause.loading && !pause.want_pause, "request is consumed");
+
+    pause.begin();
+    expect(pause.toggle(false) && pause.toggle(false), "second space cancels the pause");
+    expect(!pause.take_loaded_pause(), "two spaces load playing");
+
+    pause.want_pause = true;
+    pause.begin();
+    expect(!pause.want_pause, "a new load clears a stale pause");
+    expect(!pause.toggle(true), "space on a loaded file is not the load request");
+    expect(!pause.take_loaded_pause(), "pause then load plays");
+
+    pause.begin();
+    pause.toggle(false);
+    pause.failed();
+    expect(!pause.loading && !pause.want_pause, "a failed load drops the request");
+
+    PlaylistPathTable table;
+    table.remember(3, "/tmp/corrupt.mkv");
+    table.remember(4, "/tmp/empty.mp4");
+    table.remember(5, "/tmp/truncated.mp4");
+    expect(table.path_for(5) == "/tmp/truncated.mp4", "third entry keeps its path");
+    expect(table.path_for(4) == "/tmp/empty.mp4", "second entry is not the third");
+    table.forget(4);
+    expect(table.path_for(4).empty(), "forgotten entry");
+    expect(table.path_for(5) == "/tmp/truncated.mp4", "other entries stay");
+    expect(could_not_play("/tmp/truncated.mp4", "failed") ==
+               "Could not play \"/tmp/truncated.mp4\": failed.",
+           "error names the failed file");
+    expect(could_not_play("", "failed") == "Could not play \"file\": failed.", "missing path");
+
+    bool prev = true;
+    bool next = true;
+    playlist_step_enabled(true, 0, 3, prev, next);
+    expect(!prev && next, "first entry");
+    playlist_step_enabled(true, 2, 3, prev, next);
+    expect(prev && !next, "last entry");
+    playlist_step_enabled(true, 1, 3, prev, next);
+    expect(prev && next, "middle entry");
+    playlist_step_enabled(true, 0, 1, prev, next);
+    expect(!prev && !next, "single file");
+    playlist_step_enabled(false, 1, 3, prev, next);
+    expect(!prev && !next, "no file");
+
+    expect(choose_open_folder(true, "/videos/clips", true, "/old", true, "/home/me/Videos", true, "/home/me") ==
+               "/videos/clips",
+           "local file folder");
+    expect(choose_open_folder(false, "https://example.com", true, "/old", true, "/home/me/Videos", true, "/home/me") ==
+               "/old",
+           "url uses the last local folder");
+    expect(choose_open_folder(false, "", false, "", false, "/home/me/Videos", true, "/home/me") == "/home/me/Videos",
+           "videos directory");
+    expect(choose_open_folder(false, "", false, "", false, "", false, "/home/me") == "/home/me", "home directory");
+
+    ErrorQueue errors;
+    expect(errors.push("one"), "first error schedules a dialog");
+    expect(!errors.push("two"), "second error waits in the same dialog");
+    expect(!errors.push("three"), "third error waits too");
+    expect(errors.take_for_dialog() == "one\ntwo\nthree", "one dialog lists every file");
+    expect(errors.showing, "dialog is open");
+    expect(!errors.push("four"), "a message during the dialog does not stack");
+    expect(errors.dialog_closed(), "the next dialog is scheduled after close");
+    expect(errors.take_for_dialog() == "four", "the queued message is shown next");
+    expect(!errors.dialog_closed(), "nothing follows the last dialog");
+}
+
 static void test_option_names() {
     constexpr std::size_t scaler_count = sizeof kBilinearScalers / sizeof kBilinearScalers[0];
     constexpr std::size_t script_count = sizeof kBuiltinScriptDisables / sizeof kBuiltinScriptDisables[0];
@@ -203,6 +319,8 @@ int main() {
     test_keys();
     test_watchdog_and_chrome();
     test_loadfile_shape();
+    test_subtitle_margin();
+    test_load_pause_and_playlist();
     test_option_names();
     test_mpv_accepts_options();
     if (failures) {

@@ -46,8 +46,10 @@ DEB_DIR="$ROOT/packaging/debs"
 # hardening=+all: BIND_NOW (-Wl,-z,now in LDFLAGS) and FORTIFY
 # (-D_FORTIFY_SOURCE in CPPFLAGS). Meson reads these from the environment.
 export DEB_BUILD_MAINT_OPTIONS="hardening=+all"
-export CFLAGS="$(dpkg-buildflags --get CFLAGS)"
-export CXXFLAGS="$(dpkg-buildflags --get CXXFLAGS)"
+# -fno-ident keeps the .comment section out of the binary (lintian
+# binary-has-unneeded-section).
+export CFLAGS="$(dpkg-buildflags --get CFLAGS) -fno-ident"
+export CXXFLAGS="$(dpkg-buildflags --get CXXFLAGS) -fno-ident"
 export CPPFLAGS="$(dpkg-buildflags --get CPPFLAGS)"
 export LDFLAGS="$(dpkg-buildflags --get LDFLAGS)"
 
@@ -57,6 +59,14 @@ meson test -C "$BUILD" --print-errorlogs
 
 rm -rf "$DEST"
 meson install -C "$BUILD" --destdir "$DEST"
+
+if [ -f "$DEST/usr/bin/lunduke-video" ]; then
+  strip --remove-section=.comment "$DEST/usr/bin/lunduke-video"
+fi
+# Debian man pages are shipped compressed. meson installs the raw page.
+if [ -d "$DEST/usr/share/man" ]; then
+  find "$DEST/usr/share/man" -type f ! -name '*.gz' -exec gzip -9n {} +
+fi
 
 mkdir -p "$DEST/usr/share/doc/lunduke-video"
 cp "$ROOT/debian/copyright" "$DEST/usr/share/doc/lunduke-video/copyright"
@@ -90,9 +100,9 @@ Installed-Size: ${SIZE}
 Maintainer: LCOS <lcos@lunduke.com>
 Homepage: https://lunduke.com
 Depends: ${SHLIBS_DEPS}, librsvg2-common, desktop-file-utils, gtk-update-icon-cache
-Description: Lunduke Video, a simple GTK 3 video player for LCOS
- Lunduke Video plays video files on the XLibre desktop. It uses GTK 3 and
- libmpv, with no Qt.
+Description: Lunduke Video, a simple GTK 3 video and audio player for LCOS
+ Lunduke Video plays video and audio files on the XLibre desktop. It uses
+ GTK 3 and libmpv, with no Qt.
 CTRL
 
 cat > "$DEST/DEBIAN/postinst" << 'POST'

@@ -14,6 +14,7 @@
 #include <clocale>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -136,8 +137,15 @@ void Player::create_core() {
 
     // libmpv renders only when vo is libmpv. hwdec=auto-safe is the default
     // so VA-API is used when the driver is safe and software is used otherwise.
-    set_option(mpv, "vo", "libmpv", true);
-    set_option(mpv, "hwdec", "auto-safe", true);
+    // LUNDUKE_VIDEO_VO / LUNDUKE_VIDEO_AO are for the headless tests (null).
+    const char *test_vo = std::getenv("LUNDUKE_VIDEO_VO");
+    const char *test_ao = std::getenv("LUNDUKE_VIDEO_AO");
+    const bool test_output = test_vo && test_vo[0] != '\0';
+    set_option(mpv, "vo", test_output ? test_vo : "libmpv", true);
+    if (test_ao && test_ao[0] != '\0')
+        set_option(mpv, "ao", test_ao, false);
+    if (!test_output)
+        set_option(mpv, "hwdec", "auto-safe", true);
     set_option(mpv, "idle", "yes", false);
     set_option(mpv, "keep-open", "yes", false);
     set_option(mpv, "osd-level", "0", false);
@@ -195,6 +203,7 @@ void Player::create_core() {
     observe("media-title", MPV_FORMAT_STRING);
     observe("path", MPV_FORMAT_STRING);
     observe("playlist-count", MPV_FORMAT_INT64);
+    observe("playlist-pos", MPV_FORMAT_INT64);
     observe("track-list", MPV_FORMAT_NODE);
 }
 
@@ -400,6 +409,9 @@ bool Player::load_file(const std::string &path) {
         return false;
     }
     requested_path_ = path;
+    // A new load plays. This also drops a Space that belonged to a file that
+    // never finished loading, so "pause, then open" does not start paused.
+    load_pause_.begin();
     // A paused or finished file leaves pause=yes. loadfile keeps that, so the
     // new file sits at 0:00. pause=no is part of the load, and the UI reads
     // the pause property instead of assuming playback started.
@@ -409,7 +421,8 @@ bool Player::load_file(const std::string &path) {
     // to be there or libmpv parses "pause=no" as the index and opens nothing.
     const int err = command_loadfile(path.c_str(), "replace", "pause=no");
     if (err < 0) {
-        note_error("Could not play " + quote_path(path) + ": " + mpv_error_string(err) + ".");
+        load_pause_.failed();
+        note_error(could_not_play(path, mpv_error_string(err)));
         return false;
     }
     sync_pause_property();
@@ -457,17 +470,130 @@ void Player::playlist_prev() {
     playlist_step(false);
 }
 
-void Player::toggle_pause() {
-    if (!can_control() || !has_file_ || video_blocked_)
+void Player::refresh_end_state() {
+    if (!can_control())
         return;
-    if (pause_toggle_at(eof_, paused_) == PauseToggle::RestartAtZero) {
-        user_paused_ = false;
-        eof_ = false;
-        const char *cmd[] = {"seek", "0", eof_restart_seek_mode(), nullptr};
-        log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "seek");
-        sync_pause_property();
+    int flag = 0;
+    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "eof-reached", MPV_FORMAT_FLAG, &flag) >= 0)
+        eof_ = flag != 0;
+    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "idle-active", MPV_FORMAT_FLAG, &flag) >= 0)
+        idle_ = flag != 0;
+    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "pause", MPV_FORMAT_FLAG, &flag) >= 0)
+        paused_ = flag != 0;
+    double value = 0;
+    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0)
+        position_ = value;
+    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "duration", MPV_FORMAT_DOUBLE, &value) >= 0)
+        duration_ = value;
+}
+
+std::vector<Player::ExternalSub> Player::external_subtitles() const {
+    std::vector<ExternalSub> found;
+    if (!can_control())
+        return found;
+    mpv_node node;
+    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "track-list", MPV_FORMAT_NODE, &node) < 0)
+        return found;
+    if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+        for (int i = 0; i < node.u.list->num; ++i) {
+            const mpv_node &item = node.u.list->values[i];
+            if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list)
+                continue;
+            bool subtitle = false;
+            bool external = false;
+            bool selected = false;
+            const char *filename = nullptr;
+            auto *list = item.u.list;
+            for (int k = 0; k < list->num; ++k) {
+                const char *key = list->keys ? list->keys[k] : nullptr;
+                if (!key)
+                    continue;
+                const mpv_node &value = list->values[k];
+                if (std::strcmp(key, "type") == 0 && value.format == MPV_FORMAT_STRING && value.u.string)
+                    subtitle = std::strcmp(value.u.string, "sub") == 0;
+                else if (std::strcmp(key, "external") == 0 && value.format == MPV_FORMAT_FLAG)
+                    external = value.u.flag != 0;
+                else if (std::strcmp(key, "selected") == 0 && value.format == MPV_FORMAT_FLAG)
+                    selected = value.u.flag != 0;
+                else if (std::strcmp(key, "external-filename") == 0 && value.format == MPV_FORMAT_STRING)
+                    filename = value.u.string;
+            }
+            if (subtitle && external && filename && filename[0] != '\0')
+                found.push_back(ExternalSub{filename, selected});
+        }
+    }
+    mpv_free_node_contents(&node);
+    return found;
+}
+
+void Player::restore_external_subtitles() {
+    if (!can_control() || restore_subs_.empty())
+        return;
+    const std::vector<ExternalSub> subs = std::move(restore_subs_);
+    restore_subs_.clear();
+    for (const ExternalSub &sub : subs) {
+        const char *mode = sub.selected ? "select" : "auto";
+        const char *cmd[] = {"sub-add", sub.path.c_str(), mode, nullptr};
+        log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "sub-add");
+    }
+}
+
+void Player::restart_from_start() {
+    if (!can_control())
+        return;
+    // keep-open still has the file. A seek to 0 stays on this playlist item
+    // and keeps subtitles that were added with sub-add. playlist-play-index
+    // reloads the entry and those subtitles disappear.
+    load_pause_.want_pause = false;
+    load_pause_.loading = false;
+    restore_subs_.clear();
+    const char *seek[] = {"seek", "0", eof_restart_seek_mode(), nullptr};
+    int err = mpv_command(static_cast<mpv_handle *>(mpv_), seek);
+    if (err < 0) {
+        // Same item, not playlist index 0. Put the external subtitles back
+        // once the reloaded file reports FILE_LOADED.
+        restore_subs_ = external_subtitles();
+        int64_t pos = playlist_pos_;
+        if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "playlist-pos", MPV_FORMAT_INT64, &pos) >= 0)
+            playlist_pos_ = static_cast<int>(pos);
+        char index[32];
+        const char *target = "current";
+        if (playlist_pos_ >= 0) {
+            std::snprintf(index, sizeof index, "%d", playlist_pos_);
+            target = index;
+        }
+        const char *replay[] = {"playlist-play-index", target, nullptr};
+        err = mpv_command(static_cast<mpv_handle *>(mpv_), replay);
+        log_mpv(err, "playlist-play-index");
+        if (err < 0)
+            restore_subs_.clear();
+    } else {
+        log_mpv(err, "seek");
+    }
+    user_paused_ = false;
+    eof_ = false;
+    position_ = 0;
+    if (err >= 0)
+        has_file_ = true;
+    sync_pause_property();
+}
+
+void Player::toggle_pause() {
+    if (!can_control() || video_blocked_)
+        return;
+    // Space while the file is still opening is remembered and applied when
+    // FILE_LOADED arrives. Dropping it left the file playing.
+    if (load_pause_.toggle(has_file_))
+        return;
+    refresh_end_state();
+    const bool at_eof = playback_at_eof(eof_, idle_, position_, duration_);
+    const bool can_restart = has_file_ || (loaded_serial_ > 0 && playlist_count_ > 0);
+    if (can_restart && pause_toggle_at(at_eof, paused_) == PauseToggle::RestartAtZero) {
+        restart_from_start();
         return;
     }
+    if (!has_file_)
+        return;
     user_paused_ = !paused_;
     const char *cmd[] = {"cycle", "pause", nullptr};
     log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "pause");
@@ -623,6 +749,8 @@ void Player::handle_event(void *raw) {
                 eof_ = false;
             else if (name == "path")
                 media_path_.clear();
+            else if (name == "playlist-pos")
+                playlist_pos_ = -1;
             break;
         }
         if (name == "time-pos" && prop->format == MPV_FORMAT_DOUBLE && prop->data)
@@ -655,6 +783,8 @@ void Player::handle_event(void *raw) {
             }
         } else if (name == "playlist-count" && prop->format == MPV_FORMAT_INT64 && prop->data) {
             playlist_count_ = static_cast<int>(*static_cast<int64_t *>(prop->data));
+        } else if (name == "playlist-pos" && prop->format == MPV_FORMAT_INT64 && prop->data) {
+            playlist_pos_ = static_cast<int>(*static_cast<int64_t *>(prop->data));
         } else if (name == "track-list")
             refresh_tracks();
         break;
@@ -681,18 +811,37 @@ void Player::handle_event(void *raw) {
             int64_t count = playlist_count_;
             if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "playlist-count", MPV_FORMAT_INT64, &count) >= 0)
                 playlist_count_ = static_cast<int>(count);
+            int64_t pos = playlist_pos_;
+            if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "playlist-pos", MPV_FORMAT_INT64, &pos) >= 0)
+                playlist_pos_ = static_cast<int>(pos);
+            if (load_pause_.take_loaded_pause()) {
+                int flag = 1;
+                log_mpv(mpv_set_property(static_cast<mpv_handle *>(mpv_), "pause", MPV_FORMAT_FLAG, &flag),
+                        "pause");
+                user_paused_ = true;
+                paused_ = true;
+            }
+            restore_external_subtitles();
         }
         refresh_tracks();
         break;
+    case MPV_EVENT_START_FILE: {
+        auto *start = static_cast<mpv_event_start_file *>(ev->data);
+        if (start)
+            remember_start(start->playlist_entry_id);
+        break;
+    }
     case MPV_EVENT_END_FILE: {
         auto *end = static_cast<mpv_event_end_file *>(ev->data);
         if (end && end->reason == MPV_END_FILE_REASON_ERROR) {
             has_file_ = false;
-            const std::string failed = !requested_path_.empty() ? requested_path_ : media_path_;
+            const std::string failed = failed_path(end->playlist_entry_id);
+            load_pause_.failed();
             requested_path_.clear();
-            const std::string label = failed.empty() ? std::string("\"file\"") : quote_path(failed);
             const char *reason = end->error < 0 ? mpv_error_string(end->error) : "failed";
-            note_error("Could not play " + label + ": " + reason + ".");
+            note_error(could_not_play(failed, reason));
+        } else if (end) {
+            entry_paths_.forget(end->playlist_entry_id);
         }
         break;
     }
@@ -707,6 +856,65 @@ void Player::handle_event(void *raw) {
     default:
         break;
     }
+}
+
+std::string Player::playlist_filename(int64_t id) {
+    if (!can_control() || id < 0)
+        return {};
+    mpv_node node;
+    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "playlist", MPV_FORMAT_NODE, &node) < 0)
+        return {};
+    std::string found;
+    if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+        for (int i = 0; i < node.u.list->num && found.empty(); ++i) {
+            const mpv_node &item = node.u.list->values[i];
+            if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list)
+                continue;
+            int64_t entry_id = -1;
+            const char *filename = nullptr;
+            auto *list = item.u.list;
+            for (int k = 0; k < list->num; ++k) {
+                const char *key = list->keys ? list->keys[k] : nullptr;
+                if (!key)
+                    continue;
+                const mpv_node &value = list->values[k];
+                if (std::strcmp(key, "id") == 0 && value.format == MPV_FORMAT_INT64)
+                    entry_id = value.u.int64;
+                else if (std::strcmp(key, "filename") == 0 && value.format == MPV_FORMAT_STRING)
+                    filename = value.u.string;
+            }
+            if (entry_id == id && filename)
+                found = filename;
+        }
+    }
+    mpv_free_node_contents(&node);
+    return found;
+}
+
+void Player::remember_start(int64_t id) {
+    std::string path = playlist_filename(id);
+    if (path.empty() && can_control()) {
+        char *text = nullptr;
+        if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "path", MPV_FORMAT_STRING, &text) >= 0 && text) {
+            path = text;
+            mpv_free(text);
+        }
+    }
+    entry_paths_.remember(id, path);
+}
+
+std::string Player::failed_path(int64_t id) {
+    std::string path = entry_paths_.path_for(id);
+    if (path.empty())
+        path = playlist_filename(id);
+    entry_paths_.forget(id);
+    // requested_path_ is only the file load_file() replaced. It is the right
+    // name when this is that file and START_FILE did not record an id. It is
+    // the wrong name for a later queued file, so it is not used once any
+    // other entry was recorded.
+    if (path.empty() && entry_paths_.empty() && !requested_path_.empty())
+        path = requested_path_;
+    return path;
 }
 
 void Player::refresh_tracks() {
