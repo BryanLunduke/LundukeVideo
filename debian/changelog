@@ -1,3 +1,17 @@
+lunduke-video (1.1.0-8) unstable; urgency=medium
+
+  * Optional CRT effects on the video picture only: black and white TV,
+    color TV, and color TV with a VHS look. The default is no effect.
+    Video Effect in the menu chooses one, and the choice is remembered.
+    --effect selects one for this launch.
+  * The effects are mpv user shaders in /usr/share/lunduke-video/shaders/.
+    On llvmpipe and softpipe, gpu-dumb-mode is turned off while an effect
+    is on, because user shaders do not run in dumb mode, and turned back
+    on for None. That is the extra CPU cost. Bilinear scaling stays.
+    Noise and flicker advance only while a frame is drawn.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 21:10:00 +0000
+
 lunduke-video (1.1.0-7) unstable; urgency=medium
 
   * V6-L1: The Opening label remembers the name it painted. Starting

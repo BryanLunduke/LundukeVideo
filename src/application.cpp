@@ -29,7 +29,8 @@ Glib::RefPtr<App> App::create() {
 
 App::App()
     : Gtk::Application("org.lunduke.LundukeVideo",
-                       Gio::APPLICATION_HANDLES_COMMAND_LINE | Gio::APPLICATION_HANDLES_OPEN) {}
+                       Gio::APPLICATION_HANDLES_COMMAND_LINE | Gio::APPLICATION_HANDLES_OPEN |
+                           Gio::APPLICATION_SEND_ENVIRONMENT) {}
 
 void App::on_startup() {
     Gtk::Application::on_startup();
@@ -98,8 +99,17 @@ int App::on_command_line(const Glib::RefPtr<Gio::ApplicationCommandLine> &comman
         return 1;
     }
 
+    // --effect is not a GApplication option (that would drop it on the way to
+    // a window that is already open). main() puts the canonical id in the
+    // environment, and SEND_ENVIRONMENT carries it from a second launch.
+    const std::string from_env = command_line->getenv("LUNDUKE_VIDEO_EFFECT");
+    if (!from_env.empty())
+        startup_effect_ = from_env;
+    const bool existed = window_ != nullptr;
     ensure_window();
     window_->present();
+    if (existed && !from_env.empty())
+        window_->set_video_effect_id(from_env);
     if (!request.items.empty())
         window_->open_inputs(request.items, command_line->get_cwd());
     return 0;
@@ -108,7 +118,7 @@ int App::on_command_line(const Glib::RefPtr<Gio::ApplicationCommandLine> &comman
 void App::ensure_window() {
     if (window_)
         return;
-    window_ = new MainWindow();
+    window_ = new MainWindow(startup_effect_);
     add_window(*window_);
     window_->signal_hide().connect([this] {
         if (!window_)

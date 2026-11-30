@@ -8,6 +8,7 @@
 #include "media_open.hpp"
 #include "recent_store.hpp"
 #include "time_format.hpp"
+#include "video_effect.hpp"
 
 #include <gdk/gdkx.h>
 #include <giomm/simpleaction.h>
@@ -19,9 +20,17 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
+
+#ifndef LUNDUKE_VIDEO_SHADER_DIR
+#define LUNDUKE_VIDEO_SHADER_DIR "/usr/share/lunduke-video/shaders"
+#endif
 
 #ifndef LUNDUKE_VIDEO_VERSION
 #define LUNDUKE_VIDEO_VERSION "1.1.0"
@@ -81,7 +90,7 @@ void force_wm_class();
 
 }  // namespace
 
-MainWindow::MainWindow() : video_(player_) {
+MainWindow::MainWindow(const std::string &launch_effect) : video_(player_) {
     set_title("Lunduke Video");
     set_default_size(960, 540);
     set_size_request(kMinWindowWidth, kMinWindowHeight);
@@ -94,6 +103,9 @@ MainWindow::MainWindow() : video_(player_) {
     build_menu();
     load_css();
     add_player_actions();
+
+    load_video_effect_choice(launch_effect);
+    player_.signal_before_gl().connect(sigc::mem_fun(*this, &MainWindow::on_before_gl));
 
     state_conn_ = player_.signal_state().connect(sigc::mem_fun(*this, &MainWindow::on_player_state));
     frame_conn_ = player_.signal_frame().connect([this] {
@@ -355,6 +367,23 @@ void MainWindow::build_menu() {
     next_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::playlist_next));
     prev_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::playlist_prev));
     fullscreen_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::toggle_fullscreen));
+    auto bind_effect = [this](Gtk::RadioMenuItem &item, VideoEffect effect) {
+        item.signal_toggled().connect([this, &item, effect] {
+            // Toggled fires for the item turning off and the one turning on.
+            if (rebuilding_menu_ || !item.get_active() || effect == effect_)
+                return;
+            apply_video_effect(effect, std::max(1, video_.get_scale_factor()), true);
+        });
+    };
+    bind_effect(effect_none_, VideoEffect::Off);
+    bind_effect(effect_bw_, VideoEffect::Bw);
+    bind_effect(effect_color_, VideoEffect::Color);
+    bind_effect(effect_vhs_, VideoEffect::Vhs);
+    effect_menu_.append(effect_none_);
+    effect_menu_.append(effect_bw_);
+    effect_menu_.append(effect_color_);
+    effect_menu_.append(effect_vhs_);
+    effect_item_.set_submenu(effect_menu_);
     load_sub_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::choose_subtitle));
     ontop_item_.signal_toggled().connect(sigc::mem_fun(*this, &MainWindow::toggle_on_top));
     about_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::show_about));
@@ -371,6 +400,7 @@ void MainWindow::build_menu() {
     menu_.append(next_item_);
     menu_.append(prev_item_);
     menu_.append(fullscreen_item_);
+    menu_.append(effect_item_);
     menu_.append(sep_playback_);
     menu_.append(subtitle_item_);
     menu_.append(audio_item_);
@@ -649,6 +679,133 @@ void MainWindow::sync_fullscreen_item() {
     fullscreen_menu_state_ = fullscreen_;
     fullscreen_item_.set_label(fullscreen_ ? "Leave _Fullscreen" : "_Fullscreen");
     fullscreen_item_.set_use_underline(true);
+}
+
+std::string MainWindow::effect_state_path() const {
+    return Glib::build_filename(Glib::get_user_data_dir(), "lunduke-video", "state");
+}
+
+void MainWindow::load_video_effect_choice(const std::string &launch_effect) {
+    const VideoEffect saved = load_video_effect(effect_state_path());
+    effect_ = saved;
+    if (launch_effect.empty())
+        return;
+    VideoEffect parsed = VideoEffect::Off;
+    if (!parse_video_effect(launch_effect, parsed))
+        return;
+    save_effect_ = parsed != saved;
+    effect_ = parsed;
+}
+
+void MainWindow::set_video_effect_id(const std::string &id) {
+    VideoEffect effect = VideoEffect::Off;
+    if (!parse_video_effect(id, effect))
+        return;
+    apply_video_effect(effect, std::max(1, video_.get_scale_factor()), true);
+}
+
+void MainWindow::on_before_gl(int scale) {
+    const bool save = save_effect_;
+    save_effect_ = false;
+    // Runs inside init_gl, before the render context exists. apply sees
+    // gl_ready() false and only records the shader path.
+    apply_video_effect(effect_, scale, save);
+}
+
+std::string MainWindow::shader_file_for(VideoEffect effect, int scale) const {
+    const std::string dir = video_effect_shader_dir(std::getenv("LUNDUKE_VIDEO_SHADER_DIR"), LUNDUKE_VIDEO_SHADER_DIR);
+    const std::string installed = video_effect_shader_path(dir, effect);
+    if (installed.empty())
+        return {};
+    struct stat st {};
+    if (stat(installed.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+        return {};
+    if (scale <= 1)
+        return installed;
+    std::ifstream in(installed);
+    if (!in)
+        return installed;
+    std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string scaled = shader_source_for_scale(source, scale);
+    if (scaled == source)
+        return installed;
+    const std::string cache = Glib::build_filename(Glib::get_user_cache_dir(), "lunduke-video");
+    if (g_mkdir_with_parents(cache.c_str(), 0700) != 0)
+        return installed;
+    const std::string out_path =
+        Glib::build_filename(cache, std::string(video_effect_id(effect)) + "-x" + std::to_string(scale) + ".glsl");
+    const std::string tmp = out_path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out)
+            return installed;
+        out << scaled;
+        if (!out.good())
+            return installed;
+    }
+    if (rename(tmp.c_str(), out_path.c_str()) != 0)
+        return installed;
+    return out_path;
+}
+
+void MainWindow::sync_effect_menu() {
+    rebuilding_menu_ = true;
+    effect_none_.set_active(effect_ == VideoEffect::Off);
+    effect_bw_.set_active(effect_ == VideoEffect::Bw);
+    effect_color_.set_active(effect_ == VideoEffect::Color);
+    effect_vhs_.set_active(effect_ == VideoEffect::Vhs);
+    rebuilding_menu_ = false;
+}
+
+void MainWindow::remember_effect() {
+    if (save_video_effect(effect_state_path(), effect_))
+        return;
+    if (effect_save_logged_)
+        return;
+    effect_save_logged_ = true;
+    lv_log("lunduke-video: could not save the video effect\n");
+}
+
+void MainWindow::apply_video_effect(VideoEffect effect, int scale, bool persist) {
+    if (scale < 1)
+        scale = 1;
+    const bool changed = effect != effect_ || scale != applied_scale_;
+    effect_ = effect;
+    applied_scale_ = scale;
+    if (changed)
+        sync_effect_menu();
+
+    std::vector<std::string> paths;
+    if (effect != VideoEffect::Off) {
+        std::string path = shader_file_for(effect, scale);
+        if (path.empty())
+            lv_log("lunduke-video: missing shader for %s\n", video_effect_id(effect));
+        else
+            paths.push_back(std::move(path));
+    }
+    player_.set_pending_shaders(paths);
+    if (player_.gl_ready()) {
+        if (player_.restart_for_shaders()) {
+            // Dumb mode is chosen when the render context is created. User
+            // shaders do not run while it is on, so the boundary rebuilds GL.
+            if (video_.get_realized() && !video_.has_error()) {
+                video_.make_current();
+                player_.restart_gl(scale);
+                player_.request_redraw();
+            }
+        } else if (changed) {
+            player_.push_shaders();
+        }
+    }
+    if (persist)
+        remember_effect();
+}
+
+bool MainWindow::on_configure_event(GdkEventConfigure *event) {
+    const int scale = std::max(1, video_.get_scale_factor());
+    if (player_.gl_ready() && scale != applied_scale_)
+        apply_video_effect(effect_, scale, false);
+    return Gtk::ApplicationWindow::on_configure_event(event);
 }
 
 void MainWindow::show_opening(const std::string &base) {

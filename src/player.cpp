@@ -4,6 +4,7 @@
 
 #include "debug.hpp"
 #include "playback_policy.hpp"
+#include "video_effect.hpp"
 
 #include <epoxy/gl.h>
 #include <epoxy/glx.h>
@@ -215,7 +216,7 @@ void Player::destroy_mpv() {
     mpv_terminate_destroy(mpv);
 }
 
-bool Player::init_gl(void *x11_display) {
+bool Player::init_gl(void *x11_display, int pixel_scale) {
     if (render_)
         return true;
     if (!can_control())
@@ -224,6 +225,12 @@ bool Player::init_gl(void *x11_display) {
         block_video("X11 display is not available");
         return false;
     }
+    x11_display_ = x11_display;
+    if (pixel_scale < 1)
+        pixel_scale = 1;
+    // The window fills pending_shaders_ for this scale. That has to happen
+    // before the workaround, which reads shaders_wanted_.
+    signal_before_gl_.emit(pixel_scale);
 
     mpv_opengl_init_params gl_init{};
     gl_init.get_proc_address = &Player::gl_proc;
@@ -240,6 +247,7 @@ bool Player::init_gl(void *x11_display) {
     // Dumb mode has to be chosen before the renderer is created. The widget's
     // GL context is current here, so the renderer string is the one we draw with.
     apply_software_gl_workaround();
+    const bool shaders_set = assign_shaders_sync();
 
     mpv_render_context *ctx = nullptr;
     const int err = mpv_render_context_create(&ctx, static_cast<mpv_handle *>(mpv_), params);
@@ -253,6 +261,10 @@ bool Player::init_gl(void *x11_display) {
     }
     render_ = ctx;
     mpv_render_context_set_update_callback(ctx, &Player::update_thunk, this);
+    // The list is a VO property. If it was not accepted before the context
+    // existed, queue it now. The reply draws the paused frame once.
+    if (!shaders_set && shaders_wanted_)
+        push_shaders();
     return true;
 }
 
@@ -263,19 +275,97 @@ void Player::apply_software_gl_workaround() {
     const char *text = renderer ? reinterpret_cast<const char *>(renderer) : nullptr;
     if (!use_software_scalers(text))
         return;
+    software_gl_ = true;
     // The render context does not exist yet, so these sets do not run on the
     // render thread. After init_gl returns, core calls go through the async API.
+    // Dumb mode disables user shaders. An effect leaves it off; None puts it
+    // back. Bilinear stays either way. The full GL path is the CPU cost.
     auto *mpv = static_cast<mpv_handle *>(mpv_);
-    const int err = mpv_set_property_string(mpv, "gpu-dumb-mode", "yes");
+    const bool dumb = software_dumb_mode(true, shaders_wanted_);
+    const char *value = dumb ? "yes" : "no";
+    const int err = mpv_set_property_string(mpv, "gpu-dumb-mode", value);
     if (err < 0)
-        lv_log("lunduke-video: gpu-dumb-mode=yes failed: %s\n", mpv_error_string(err));
+        lv_log("lunduke-video: gpu-dumb-mode=%s failed: %s\n", value, mpv_error_string(err));
     else
-        lv_log("lunduke-video: software GL renderer (%s); gpu-dumb-mode=yes\n", text ? text : "unknown");
+        dumb_mode_ = dumb;
+    lv_log("lunduke-video: software GL renderer (%s); gpu-dumb-mode=%s%s\n", text ? text : "unknown", value,
+           dumb ? "" : " (video effect; user shaders do not run in dumb mode)");
     for (const MpOption &option : kBilinearScalers) {
         const int scaler = mpv_set_property_string(mpv, option.name, option.value);
         if (scaler < 0)
             lv_log("lunduke-video: %s=%s failed: %s\n", option.name, option.value, mpv_error_string(scaler));
     }
+}
+
+void Player::set_pending_shaders(const std::vector<std::string> &paths) {
+    pending_shaders_ = paths;
+    shaders_wanted_ = !paths.empty();
+}
+
+bool Player::restart_for_shaders() const {
+    if (!software_gl_ || !render_)
+        return false;
+    return software_dumb_mode(true, shaders_wanted_) != dumb_mode_;
+}
+
+bool Player::assign_shaders_sync() {
+    if (!can_control())
+        return !shaders_wanted_;
+    if (pending_shaders_.empty()) {
+        applied_shaders_.clear();
+        return true;
+    }
+    auto *mpv = static_cast<mpv_handle *>(mpv_);
+    const char *path = pending_shaders_.front().c_str();
+    const char *cmd[] = {"change-list", "glsl-shaders", "set", path, nullptr};
+    int err = mpv_command(mpv, cmd);
+    if (err < 0)
+        err = mpv_set_property_string(mpv, "glsl-shaders", path);
+    if (err < 0) {
+        lv_log("lunduke-video: glsl-shaders: %s\n", mpv_error_string(err));
+        return false;
+    }
+    applied_shaders_ = pending_shaders_;
+    return true;
+}
+
+void Player::push_shaders() {
+    if (!can_control() || !render_)
+        return;
+    if (pending_shaders_ == applied_shaders_)
+        return;
+    if (pending_shaders_.empty()) {
+        const char *cmd[] = {"change-list", "glsl-shaders", "clr", "", nullptr};
+        AsyncReply reply;
+        reply.kind = AsyncReply::Kind::Log;
+        reply.what = "glsl-shaders";
+        if (command_async(cmd, std::move(reply)) != 0)
+            applied_shaders_.clear();
+        return;
+    }
+    const char *cmd[] = {"change-list", "glsl-shaders", "set", pending_shaders_.front().c_str(), nullptr};
+    AsyncReply reply;
+    reply.kind = AsyncReply::Kind::Log;
+    reply.what = "glsl-shaders";
+    reply.path = pending_shaders_.front();
+    if (command_async(cmd, std::move(reply)) != 0)
+        applied_shaders_ = pending_shaders_;
+}
+
+bool Player::restart_gl(int pixel_scale) {
+    if (!x11_display_)
+        return false;
+    void *display = x11_display_;
+    shutdown_gl();
+    applied_shaders_.clear();
+    return init_gl(display, pixel_scale);
+}
+
+void Player::request_redraw() {
+    if (!render_ || shutdown_seen_)
+        return;
+    force_draw_ = true;
+    signal_frame_.emit();
 }
 
 void Player::shutdown_gl() {
@@ -298,7 +388,11 @@ void Player::render(int width_px, int height_px) {
     const uint64_t flags = mpv_render_context_update(ctx);
     const bool frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
     const bool resized = width_px != rendered_w_ || height_px != rendered_h_;
-    if (!frame && !resized)
+    const bool force = force_draw_;
+    force_draw_ = false;
+    // force is one shot after a shader change, including while paused.
+    // It is not a timer, so idle stays at rest.
+    if (!frame && !resized && !force)
         return;
     if (!has_file_)
         return;
@@ -440,8 +534,14 @@ void Player::on_async_reply(uint64_t id, int err) {
         if ((reply.kind == AsyncReply::Kind::Loadfile || reply.kind == AsyncReply::Kind::QueueFile) &&
             reply.tried_alternate)
             loadfile_has_index_ = reply.used_index;
+        // The new shader is already applied. Draw the current frame once,
+        // including when playback is paused.
+        if (reply.what == "glsl-shaders")
+            request_redraw();
         return;
     }
+    if (reply.what == "glsl-shaders")
+        applied_shaders_.clear();
     const char *what = reply.what.empty() ? "mpv" : reply.what.c_str();
     log_mpv(err, what);
     if (reply.what == "pause")

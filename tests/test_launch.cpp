@@ -101,6 +101,35 @@ int main() {
     expect(help_text.find("separate window") != std::string::npos, "help says display starts another window");
     expect(help_text.find("Double-click") != std::string::npos, "help mentions double-click");
     expect(help_text.find("Right-click") != std::string::npos, "help mentions right-click");
+    LaunchRequest effect = parse({"--effect", "bw", "clip.mp4"});
+    expect(effect.has_effect && effect.effect == "bw" && effect.error.empty(), "--effect bw");
+    expect(effect.items.size() == 1 && effect.items[0] == "clip.mp4", "--effect leaves the file");
+    expect(parse({"--effect=color"}).effect == "color", "--effect=color");
+    expect(parse({"--effect", "VHS"}).effect == "vhs", "--effect is case-insensitive");
+    expect(parse({"--effect", "none"}).has_effect && parse({"--effect", "none"}).effect == "none",
+           "--effect none is a choice");
+    expect(parse({"--effect", "crt-bw"}).effect == "bw", "--effect alias");
+    LaunchRequest bare = parse({"--effect"});
+    expect(!bare.error.empty() && bare.error.find("requires a value") != std::string::npos, "--effect needs a value");
+    LaunchRequest bad = parse({"--effect", "neon", "clip.mp4"});
+    expect(bad.error.find("unknown video effect") != std::string::npos, "unknown effect");
+    LaunchRequest dashed_effect = parse({"--", "--effect", "bw"});
+    expect(!dashed_effect.has_effect && dashed_effect.items.size() == 2, "--effect after -- is a file");
+
+    std::vector<std::string> filter_args = {"lunduke-video", "--effect", "color", "a.mp4", "--effect=vhs"};
+    std::vector<char *> filter_argv;
+    for (std::string &arg : filter_args)
+        filter_argv.push_back(arg.data());
+    filter_argv.push_back(nullptr);
+    const std::vector<std::string> kept =
+        launch_args_without_effect(static_cast<int>(filter_argv.size()) - 1, filter_argv.data());
+    expect(kept.size() == 2 && kept[0] == "lunduke-video" && kept[1] == "a.mp4", "--effect is stripped for GTK");
+
+    expect(help_text.find("--effect") != std::string::npos, "help mentions --effect");
+    expect(help_text.find("Video Effect") != std::string::npos, "help mentions the menu");
+    expect(software_dumb_mode(true, false) && !software_dumb_mode(true, true), "dumb mode only without an effect");
+    expect(!software_dumb_mode(false, true), "a real GPU stays out of dumb mode");
+
     expect(launch_separate_instance(":1", nullptr), "display starts a separate instance");
     expect(launch_separate_instance("", "1"), "test env starts a separate instance");
     expect(!launch_separate_instance("", nullptr), "a plain launch stays single-instance");

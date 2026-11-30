@@ -37,7 +37,10 @@ public:
 
     // Called on the GTK thread with the GL context current.
     // x11_display is the X11 Display* (XLibre). It is not used as a window.
-    bool init_gl(void *x11_display);
+    // pixel_scale is the GTK scale factor. The window is told before the
+    // render context exists, because gpu-dumb-mode is fixed at creation.
+    bool init_gl(void *x11_display, int pixel_scale = 1);
+    sigc::signal<void, int> signal_before_gl() { return signal_before_gl_; }
     // Frees the render context. The GL context must be current, except when
     // no context was created. The handle is destroyed later, never here.
     void shutdown_gl();
@@ -73,6 +76,23 @@ public:
     // time out waiting for a render. Audio keeps going.
     void set_video_suspended(bool suspended);
 
+    // Shader paths for the next render context, or for push_shaders().
+    // Empty means no effect. Safe before init_gl.
+    void set_pending_shaders(const std::vector<std::string> &paths);
+    bool software_renderer() const { return software_gl_; }
+    bool dumb_mode() const { return dumb_mode_; }
+    // True when a software renderer was created with the other dumb-mode
+    // value. The window rebuilds the GL context; the property is read at
+    // creation, and user shaders do not run while dumb mode is on.
+    bool restart_for_shaders() const;
+    // change-list glsl-shaders. Asynchronous. No-op before init_gl.
+    void push_shaders();
+    // Drop the render context and create it again. GL must be current.
+    bool restart_gl(int pixel_scale);
+    // One extra draw, including while paused, so a new shader is visible
+    // without a timer.
+    void request_redraw();
+
     bool has_file() const { return has_file_; }
     // True from the load request until FILE_LOADED or a failed open.
     bool opening() const { return !requested_path_.empty(); }
@@ -107,6 +127,7 @@ private:
     void create_core();
     void destroy_mpv();
     void apply_software_gl_workaround();
+    bool assign_shaders_sync();
     void on_mpv_events();
     void on_request_frame();
     // True when the window should refresh. A time-pos tick inside the same
@@ -235,6 +256,14 @@ private:
     bool render_logged_ = false;
     bool frame_logged_ = false;
     bool render_error_logged_ = false;
+    bool software_gl_ = false;
+    bool dumb_mode_ = false;
+    bool shaders_wanted_ = false;
+    bool force_draw_ = false;
+    void *x11_display_ = nullptr;
+    std::vector<std::string> pending_shaders_;
+    std::vector<std::string> applied_shaders_;
+    sigc::signal<void, int> signal_before_gl_;
 
     uint64_t next_reply_ = 1;
     std::unordered_map<uint64_t, AsyncReply> replies_;

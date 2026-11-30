@@ -42,7 +42,8 @@ void VideoArea::on_realize() {
     // init_gl stops playback and reports the error if the render context fails,
     // so a file cannot play as audio with a black picture.
     Display *x11 = gdk_x11_display_get_xdisplay(display);
-    if (!player_.init_gl(x11) && !player_.video_blocked())
+    const int scale = std::max(1, get_scale_factor());
+    if (!player_.init_gl(x11, scale) && !player_.video_blocked())
         player_.block_video(player_.init_error().empty() ? "OpenGL is not available." : player_.init_error());
     // A redraw requested before the widget was realized or mapped was dropped.
     queue_frame();

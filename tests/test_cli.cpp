@@ -127,6 +127,13 @@ int main(int argc, char **argv) {
     expect(help.out.find("Other GTK options are not applied") != std::string::npos,
            "--help does not claim every GTK option");
     expect(help.out.find("--version") != std::string::npos, "--help mentions version");
+    expect(help.out.find("--effect") != std::string::npos, "--help mentions --effect");
+
+    const Result bad_effect = run_process(bin, {"--effect", "neon"}, nullptr, nullptr, 3000, true);
+    expect(bad_effect.code == 1 && bad_effect.err.find("unknown video effect") != std::string::npos, "bad --effect");
+    const Result bare_effect = run_process(bin, {"--effect"}, nullptr, nullptr, 3000, true);
+    expect(bare_effect.code == 1 && bare_effect.err.find("requires a value") != std::string::npos,
+           "--effect needs a value");
 
     const Result version = run_process(bin, {"--version"}, nullptr, nullptr, 3000, true);
     expect(version.code == 0 && version.out.find("1.1.0") != std::string::npos, "--version");

@@ -33,10 +33,45 @@ Drop files on the window, or use Open. More than one file is a playlist: the fir
 
 `LUNDUKE_VIDEO_DEBUG=1` prints playback state, overlay visibility, fullscreen, and the first non-black frame sample on stderr. It also leaves mpv's own hardware-decoder probe messages visible. A normal run asks mpv for errors only. Driver libraries (libcuda, VDPAU, ALSA, JACK) can still print their own lines; stderr is not redirected.
 
+## Video effects
+
+Right-click the picture and open **Video Effect**. The default is **None**. The effect is drawn by mpv on the video only, including in fullscreen. The control bar, menus, and seek bar stay sharp because they are GTK widgets on top of the picture.
+
+- **None** — the picture as decoded.
+- **CRT (Black and White TV)** — a vintage monochrome tube. Grayscale with a warm phosphor tint, scanlines, mild barrel curvature, a vignette, rounded dark corners, a soft glow, and light flicker and grain.
+- **CRT (Color TV)** — a consumer color tube. Scanlines, a shadow mask, mild curvature and vignette, a little glow, and a slight softness.
+- **CRT (Color TV VHS)** — the color tube plus a tape. Chroma smear and bleed, lower color resolution, a slight tracking wobble, tape noise, and an occasional head-switch band along the bottom.
+
+```sh
+./build/lunduke-video --effect bw clip.mp4
+./build/lunduke-video --effect color clip.mp4
+./build/lunduke-video --effect vhs clip.mp4
+./build/lunduke-video --effect none clip.mp4
+```
+
+`--effect` is `none`, `bw`, `color`, or `vhs`. It is remembered, same as the menu. The file is `$XDG_DATA_HOME/lunduke-video/state` (usually `~/.local/share/lunduke-video/state`), one `effect=` line. Missing means None.
+
+The shaders are mpv user shaders (`//!HOOK OUTPUT`) installed in `/usr/share/lunduke-video/shaders/`. They run at the window's pixel size, so the scanline pitch follows the window, and the GTK scale factor widens that pitch on a high-DPI display. An uninstalled build can point at the source with `LUNDUKE_VIDEO_SHADER_DIR=data/shaders`.
+
+The barrel warp, scanline mix, grey weights, and flicker follow Lunduke Terminal's CRT formulas (GPL-3.0-or-later). Bloom is a short handful of samples instead of that terminal's wide blur, so the picture stays watchable.
+
+On llvmpipe and softpipe the player normally sets `gpu-dumb-mode`, which disables user shaders. Choosing an effect turns dumb mode off and rebuilds the GL renderer; **None** turns it back on. Bilinear scaling stays. The shaders, and the fuller GL path, are the extra CPU, and the cost grows with the window. Flicker, grain, wobble, and the head-switch band use mpv's `frame` counter. They move only when a frame is drawn. Pausing does not schedule redraws, so a paused picture stays at idle.
+
+One llvmpipe measurement (30 fps test pattern, window sized to the video, percent of one core) was:
+
+| Effect | 360p | 1080p |
+| --- | --- | --- |
+| None | 23% | 152% |
+| CRT (Black and White TV) | 67% | 331% |
+| CRT (Color TV) | 82% | 332% |
+| CRT (Color TV VHS) | 68% | 330% |
+
+Paused playback was 0% for every effect, including the three CRT looks. None stays in dumb mode, which is why it costs less. A 1080p effect is a few cores on a software renderer. A real GPU does this work on the card.
+
 ## Package
 
 ```sh
 packaging/build-deb.sh
 ```
 
-That writes `packaging/debs/lunduke-video_1.1.0-4_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-4`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.
+That writes `packaging/debs/lunduke-video_1.1.0-8_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-8`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.
