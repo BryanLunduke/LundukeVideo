@@ -6,7 +6,6 @@
 #include <epoxy/gl.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <string>
 
 VideoArea::VideoArea(Player &player) : player_(player) {
@@ -30,19 +29,21 @@ void VideoArea::on_realize() {
     Gtk::GLArea::on_realize();
     make_current();
     if (GError *error = gtk_gl_area_get_error(GTK_GL_AREA(gobj()))) {
-        std::fprintf(stderr, "lunduke-video: GL context: %s\n", error->message);
         player_.block_video(std::string("OpenGL is not available. ") + error->message);
         return;
     }
 
     GdkDisplay *display = get_display()->gobj();
     if (!GDK_IS_X11_DISPLAY(display)) {
-        std::fprintf(stderr, "lunduke-video: an X11 display is required (XLibre).\n");
-    } else {
-        // Passed through so libmpv can open VA-API against this XLibre display.
-        Display *x11 = gdk_x11_display_get_xdisplay(display);
-        player_.init_gl(x11);
+        player_.block_video("An X11 display is required (XLibre).");
+        return;
     }
+    // Passed through so libmpv can open VA-API against this XLibre display.
+    // init_gl stops playback and reports the error if the render context fails,
+    // so a file cannot play as audio with a black picture.
+    Display *x11 = gdk_x11_display_get_xdisplay(display);
+    if (!player_.init_gl(x11) && !player_.video_blocked())
+        player_.block_video(player_.init_error().empty() ? "OpenGL is not available." : player_.init_error());
     // A redraw requested before the widget was realized or mapped was dropped.
     queue_frame();
 }
@@ -77,7 +78,8 @@ bool VideoArea::on_render(const Glib::RefPtr<Gdk::GLContext> &) {
         glClearColor(0.f, 0.f, 0.f, 1.f);
         glClear(GL_COLOR_BUFFER_BIT);
     }
-    if (player_.render(width, height))
-        queue_render();
+    // The update callback already queued this draw. Queueing another one here
+    // painted every frame twice.
+    player_.render(width, height);
     return true;
 }

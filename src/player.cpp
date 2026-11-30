@@ -22,10 +22,9 @@ namespace {
 void set_option(mpv_handle *mpv, const char *name, const char *value, bool required) {
     const int err = mpv_set_option_string(mpv, name, value);
     if (err < 0) {
-        std::fprintf(stderr, "lunduke-video: option %s=%s failed: %s\n", name, value,
-                     mpv_error_string(err));
+        lv_log("lunduke-video: option %s=%s failed: %s\n", name, value, mpv_error_string(err));
         if (required)
-            std::fprintf(stderr, "lunduke-video: cannot continue without %s\n", name);
+            lv_log("lunduke-video: cannot continue without %s\n", name);
     }
 }
 
@@ -40,6 +39,10 @@ const char *node_string(const mpv_node &node) {
     if (node.format == MPV_FORMAT_STRING && node.u.string)
         return node.u.string;
     return "";
+}
+
+std::string quote_path(const std::string &path) {
+    return "\"" + path + "\"";
 }
 
 }  // namespace
@@ -66,14 +69,10 @@ Player::~Player() {
     }
     wakeup_conn_.disconnect();
     redraw_conn_.disconnect();
-    // VideoArea::release_gl() frees this while the GL context is current.
-    // Reaching here with a live context means that teardown did not run.
-    shutdown_gl();
-    if (mpv_) {
-        mpv_set_wakeup_callback(static_cast<mpv_handle *>(mpv_), nullptr, nullptr);
-        mpv_terminate_destroy(static_cast<mpv_handle *>(mpv_));
-        mpv_ = nullptr;
-    }
+    // Render context first, then the handle. VideoArea::release_gl() normally
+    // frees the context while GL is current. Doing it again here is a no-op
+    // when that already ran. Never destroy the handle from an mpv callback.
+    destroy_mpv();
 }
 
 void *Player::gl_proc(void *, const char *name) {
@@ -85,6 +84,8 @@ void Player::wakeup_thunk(void *data) {
     std::lock_guard<std::mutex> lock(self->dispatch_mu_);
     if (!self->alive_)
         return;
+    // The core holds its lock here. Any mpv call, including mpv_wait_event,
+    // can deadlock. The dispatcher only wakes the GTK thread.
     self->wakeup_.emit();
 }
 
@@ -93,18 +94,46 @@ void Player::update_thunk(void *data) {
     std::lock_guard<std::mutex> lock(self->dispatch_mu_);
     if (!self->alive_)
         return;
-    // Never touch GTK here. This runs on an mpv thread.
+    // Never touch GTK or libmpv here. This runs on an mpv thread.
     self->redraw_.emit();
 }
 
+bool Player::can_control() const {
+    return mpv_ != nullptr && !shutdown_seen_;
+}
+
+void Player::log_mpv(int err, const char *what) const {
+    if (err >= 0)
+        return;
+    lv_log("lunduke-video: %s: %s\n", what, mpv_error_string(err));
+}
+
+void Player::observe(const char *name, int format) {
+    if (!mpv_)
+        return;
+    const int err = mpv_observe_property(static_cast<mpv_handle *>(mpv_), 0, name,
+                                         static_cast<mpv_format>(format));
+    log_mpv(err, name);
+}
+
+std::string Player::media_label() const {
+    if (media_path_.empty())
+        return "that file";
+    return quote_path(media_path_);
+}
+
 void Player::create_core() {
+    // Probes write to the real stderr and ignore msg-level. Keep them, and
+    // our own messages, apart unless this is a debug run.
+    silence_library_stderr();
+
     // GTK init may have called setlocale(LC_ALL, ""). mpv refuses to start
     // unless numeric parsing uses a dot as the decimal separator.
     std::setlocale(LC_NUMERIC, "C");
     mpv_handle *mpv = mpv_create();
     if (!mpv) {
         init_error_ = "mpv_create failed";
-        std::fprintf(stderr, "lunduke-video: %s\n", init_error_.c_str());
+        lv_log("lunduke-video: %s\n", init_error_.c_str());
         return;
     }
     mpv_ = mpv;
@@ -125,41 +154,71 @@ void Player::create_core() {
     set_option(mpv, "input-default-bindings", "no", false);
     set_option(mpv, "input-vo-keyboard", "no", false);
     set_option(mpv, "terminal", "no", false);
+    // Hardware probes are quiet unless LUNDUKE_VIDEO_DEBUG is set. "all=v"
+    // on a debug run is what brings the CUDA / VA-API lines back.
+    if (lunduke_video_debug())
+        set_option(mpv, "msg-level", "all=v", false);
+    else
+        set_option(mpv, "msg-level", "all=error", false);
     // Don't block the GTK thread inside mpv_render_context_render().
     set_option(mpv, "video-timing-offset", "0", false);
     set_option(mpv, "audio-fallback-to-null", "yes", false);
     set_option(mpv, "audio-client-name", "lunduke-video", false);
+    // Plain and ASS subtitles both honor sub-margin-y while the bar is up.
+    set_option(mpv, "sub-ass-force-margins", "yes", false);
 
     mpv_set_wakeup_callback(mpv, &Player::wakeup_thunk, this);
     const int err = mpv_initialize(mpv);
     if (err < 0) {
         init_error_ = mpv_error_string(err);
-        std::fprintf(stderr, "lunduke-video: mpv_initialize: %s\n", init_error_.c_str());
+        lv_log("lunduke-video: mpv_initialize: %s\n", init_error_.c_str());
+        mpv_set_wakeup_callback(mpv, nullptr, nullptr);
         mpv_terminate_destroy(mpv);
         mpv_ = nullptr;
         return;
     }
 
-    mpv_request_log_messages(mpv, "error");
-    mpv_observe_property(mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(mpv, 0, "duration", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG);
-    mpv_observe_property(mpv, 0, "volume", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(mpv, 0, "mute", MPV_FORMAT_FLAG);
-    mpv_observe_property(mpv, 0, "idle-active", MPV_FORMAT_FLAG);
-    mpv_observe_property(mpv, 0, "eof-reached", MPV_FORMAT_FLAG);
-    mpv_observe_property(mpv, 0, "media-title", MPV_FORMAT_STRING);
-    mpv_observe_property(mpv, 0, "track-list", MPV_FORMAT_NODE);
+    if (lunduke_video_debug())
+        log_mpv(mpv_request_log_messages(mpv, "v"), "log messages");
+    else
+        log_mpv(mpv_request_log_messages(mpv, "no"), "log messages");
+
+    observe("time-pos", MPV_FORMAT_DOUBLE);
+    observe("duration", MPV_FORMAT_DOUBLE);
+    observe("pause", MPV_FORMAT_FLAG);
+    observe("volume", MPV_FORMAT_DOUBLE);
+    observe("mute", MPV_FORMAT_FLAG);
+    observe("idle-active", MPV_FORMAT_FLAG);
+    observe("eof-reached", MPV_FORMAT_FLAG);
+    observe("media-title", MPV_FORMAT_STRING);
+    observe("path", MPV_FORMAT_STRING);
+    observe("playlist-count", MPV_FORMAT_INT64);
+    observe("track-list", MPV_FORMAT_NODE);
+}
+
+void Player::destroy_mpv() {
+    shutdown_gl();
+    if (!mpv_)
+        return;
+    auto *mpv = static_cast<mpv_handle *>(mpv_);
+    mpv_ = nullptr;
+    // After MPV_EVENT_SHUTDOWN the only legal call is destroy. Clearing the
+    // wakeup callback on a live core stops it from entering a half-freed player.
+    if (shutdown_seen_) {
+        mpv_destroy(mpv);
+        return;
+    }
+    mpv_set_wakeup_callback(mpv, nullptr, nullptr);
+    mpv_terminate_destroy(mpv);
 }
 
 bool Player::init_gl(void *x11_display) {
     if (render_)
         return true;
-    if (!mpv_)
+    if (!can_control())
         return false;
     if (!x11_display) {
-        init_error_ = "X11 display is not available";
-        std::fprintf(stderr, "lunduke-video: %s\n", init_error_.c_str());
+        block_video("X11 display is not available");
         return false;
     }
 
@@ -182,8 +241,11 @@ bool Player::init_gl(void *x11_display) {
     mpv_render_context *ctx = nullptr;
     const int err = mpv_render_context_create(&ctx, static_cast<mpv_handle *>(mpv_), params);
     if (err < 0) {
-        init_error_ = std::string("OpenGL render context: ") + mpv_error_string(err);
-        std::fprintf(stderr, "lunduke-video: %s\n", init_error_.c_str());
+        const std::string message = std::string("OpenGL render context: ") + mpv_error_string(err);
+        init_error_ = message;
+        // Audio with a black window is worse than stopping. block_video halts
+        // playback and the window shows this once.
+        block_video(message);
         return false;
     }
     render_ = ctx;
@@ -192,7 +254,7 @@ bool Player::init_gl(void *x11_display) {
 }
 
 void Player::apply_software_gl_workaround() {
-    if (!mpv_)
+    if (!can_control())
         return;
     const GLubyte *renderer = glGetString(GL_RENDERER);
     const char *text = renderer ? reinterpret_cast<const char *>(renderer) : nullptr;
@@ -200,30 +262,36 @@ void Player::apply_software_gl_workaround() {
         return;
     const int err = mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "gpu-dumb-mode", "yes");
     if (err < 0) {
-        std::fprintf(stderr, "lunduke-video: gpu-dumb-mode=yes failed: %s\n", mpv_error_string(err));
+        lv_log("lunduke-video: gpu-dumb-mode=yes failed: %s\n", mpv_error_string(err));
         return;
     }
-    std::fprintf(stderr, "lunduke-video: software GL renderer (%s); gpu-dumb-mode=yes\n", text);
+    lv_log("lunduke-video: software GL renderer (%s); gpu-dumb-mode=yes\n", text ? text : "unknown");
 }
 
 void Player::shutdown_gl() {
     if (!render_)
         return;
     auto *ctx = static_cast<mpv_render_context *>(render_);
+    render_ = nullptr;
     mpv_render_context_set_update_callback(ctx, nullptr, nullptr);
     mpv_render_context_free(ctx);
-    render_ = nullptr;
 }
 
-bool Player::render(int width_px, int height_px) {
-    if (!render_ || width_px <= 0 || height_px <= 0)
-        return false;
+void Player::render(int width_px, int height_px) {
+    if (!render_ || shutdown_seen_ || width_px <= 0 || height_px <= 0)
+        return;
 
     auto *ctx = static_cast<mpv_render_context *>(render_);
-    // Required. If this is skipped, libmpv never flips to the new frame and
-    // the GLArea stays black. A set UPDATE flag means another redraw is due,
-    // including one that arrived while this frame was being drawn.
+    // update() re-arms the callback. The flag is the only reason to paint:
+    // calling render without it redraws the same frame, which is what made
+    // every frame cost two draws when the old code queued another expose.
     const uint64_t flags = mpv_render_context_update(ctx);
+    const bool frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
+    const bool resized = width_px != rendered_w_ || height_px != rendered_h_;
+    if (!frame && !resized)
+        return;
+    if (!has_file_)
+        return;
 
     GLint fbo = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
@@ -244,17 +312,22 @@ bool Player::render(int width_px, int height_px) {
         {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
-    mpv_render_context_render(ctx, params);
+    const int err = mpv_render_context_render(ctx, params);
+    if (err < 0 && !render_error_logged_) {
+        render_error_logged_ = true;
+        lv_log("lunduke-video: render: %s\n", mpv_error_string(err));
+    }
+    rendered_w_ = width_px;
+    rendered_h_ = height_px;
+    ++render_count_;
     log_frame_sample(static_cast<int>(fbo), width_px, height_px);
-    return (flags & MPV_RENDER_UPDATE_FRAME) != 0;
 }
 
 void Player::log_frame_sample(int fbo, int width, int height) {
     if (!lunduke_video_debug())
         return;
     if (!render_logged_) {
-        std::fprintf(stderr, "render fbo=%d %dx%d\n", fbo, width, height);
-        std::fflush(stderr);
+        lv_log("render fbo=%d %dx%d\n", fbo, width, height);
         render_logged_ = true;
     }
     if (frame_logged_)
@@ -267,8 +340,7 @@ void Player::log_frame_sample(int fbo, int width, int height) {
         unsigned char px[4] = {0, 0, 0, 0};
         glReadPixels(xs[i], ys[i], 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
         if ((px[0] | px[1] | px[2]) != 0) {
-            std::fprintf(stderr, "frame-pixel %u %u %u\n", px[0], px[1], px[2]);
-            std::fflush(stderr);
+            lv_log("frame-pixel %u %u %u\n", px[0], px[1], px[2]);
             frame_logged_ = true;
             return;
         }
@@ -278,128 +350,199 @@ void Player::log_frame_sample(int fbo, int width, int height) {
 void Player::block_video(const std::string &message) {
     video_blocked_ = true;
     video_block_reason_ = message;
-    if (mpv_) {
+    init_error_ = message;
+    if (can_control()) {
         const char *cmd[] = {"stop", nullptr};
-        mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+        log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "stop");
     }
     note_error(message);
 }
 
-void Player::load_file(const std::string &path) {
-    if (!mpv_)
+void Player::sync_pause_property() {
+    if (!can_control())
         return;
+    int flag = 0;
+    log_mpv(mpv_set_property(static_cast<mpv_handle *>(mpv_), "pause", MPV_FORMAT_FLAG, &flag), "pause");
+    int got = 0;
+    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "pause", MPV_FORMAT_FLAG, &got) >= 0)
+        paused_ = got != 0;
+    else
+        paused_ = false;
+    user_paused_ = false;
+    eof_ = false;
+}
+
+bool Player::load_file(const std::string &path) {
+    if (!can_control())
+        return false;
     if (video_blocked_) {
         note_error(video_block_reason_.empty() ? "OpenGL is not available." : video_block_reason_);
-        return;
+        return false;
     }
-    const char *cmd[] = {"loadfile", path.c_str(), "replace", nullptr};
+    media_path_ = path;
+    // A paused or finished file leaves pause=yes. loadfile keeps that, so the
+    // new file sits at 0:00. pause=no is part of the load, and the UI reads
+    // the pause property instead of assuming playback started.
+    has_video_ = true;
+    position_ = 0;
+    const char *cmd[] = {"loadfile", path.c_str(), "replace", "pause=no", nullptr};
     const int err = mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
-    if (err < 0)
-        note_error(std::string("Could not open file. ") + mpv_error_string(err));
+    if (err < 0) {
+        note_error("Could not open " + quote_path(path) + ". " + mpv_error_string(err));
+        return false;
+    }
+    sync_pause_property();
+    return true;
+}
+
+void Player::load_playlist(const std::vector<std::string> &paths) {
+    if (paths.empty())
+        return;
+    if (!load_file(paths.front()))
+        return;
+    for (std::size_t i = 1; i < paths.size(); ++i) {
+        if (!can_control())
+            return;
+        const char *cmd[] = {"loadfile", paths[i].c_str(), "append", nullptr};
+        const int err = mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+        if (err < 0)
+            note_error("Could not queue " + quote_path(paths[i]) + ". " + mpv_error_string(err));
+    }
 }
 
 void Player::load_subtitle(const std::string &path) {
-    if (!mpv_)
+    if (!can_control())
         return;
     const char *cmd[] = {"sub-add", path.c_str(), "select", nullptr};
     const int err = mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
     if (err < 0)
-        note_error(std::string("Could not load subtitles. ") + mpv_error_string(err));
+        note_error("Could not load subtitles " + quote_path(path) + ". " + mpv_error_string(err));
+}
+
+void Player::playlist_step(bool next) {
+    if (!can_control() || playlist_count_ < 2 || video_blocked_)
+        return;
+    const char *cmd[] = {next ? "playlist-next" : "playlist-prev", "weak", nullptr};
+    const int err = mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    if (err < 0)
+        return;
+    sync_pause_property();
+}
+
+void Player::playlist_next() {
+    playlist_step(true);
+}
+
+void Player::playlist_prev() {
+    playlist_step(false);
 }
 
 void Player::toggle_pause() {
-    if (!mpv_ || !has_file_ || video_blocked_)
+    if (!can_control() || !has_file_ || video_blocked_)
         return;
     if (pause_toggle_at(eof_, paused_) == PauseToggle::RestartAtZero) {
         user_paused_ = false;
         eof_ = false;
         const char *cmd[] = {"seek", "0", eof_restart_seek_mode(), nullptr};
-        mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
-        int flag = 0;
-        mpv_set_property(static_cast<mpv_handle *>(mpv_), "pause", MPV_FORMAT_FLAG, &flag);
-        paused_ = false;
+        log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "seek");
+        sync_pause_property();
         return;
     }
     user_paused_ = !paused_;
     const char *cmd[] = {"cycle", "pause", nullptr};
-    mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "pause");
 }
 
 void Player::resume_after_eof() {
     eof_ = false;
-    int flag = 0;
-    mpv_set_property(static_cast<mpv_handle *>(mpv_), "pause", MPV_FORMAT_FLAG, &flag);
-    paused_ = false;
-    user_paused_ = false;
+    sync_pause_property();
 }
 
 void Player::seek_relative(double seconds) {
-    if (!mpv_ || !has_file_ || video_blocked_)
+    if (!can_control() || !has_file_ || video_blocked_)
         return;
     const bool resume = resume_playback_after_seek(eof_, user_paused_);
     char buf[64];
     std::snprintf(buf, sizeof buf, "%g", seconds);
     const char *cmd[] = {"seek", buf, "relative+exact", nullptr};
-    mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "seek");
     if (resume)
         resume_after_eof();
 }
 
 void Player::seek_absolute(double seconds, bool keyframes) {
-    if (!mpv_ || !has_file_ || video_blocked_)
+    if (!can_control() || !has_file_ || video_blocked_)
         return;
     const bool resume = resume_playback_after_seek(eof_, user_paused_);
     char buf[64];
     std::snprintf(buf, sizeof buf, "%g", seconds);
     const char *cmd[] = {"seek", buf, absolute_seek_mode(keyframes), nullptr};
-    mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "seek");
     if (resume)
         resume_after_eof();
 }
 
 void Player::set_volume(double volume) {
-    if (!mpv_)
+    if (!can_control())
         return;
     double value = std::clamp(volume, 0.0, 100.0);
-    mpv_set_property(static_cast<mpv_handle *>(mpv_), "volume", MPV_FORMAT_DOUBLE, &value);
+    log_mpv(mpv_set_property(static_cast<mpv_handle *>(mpv_), "volume", MPV_FORMAT_DOUBLE, &value), "volume");
     volume_ = value;
 }
 
 void Player::set_muted(bool muted) {
-    if (!mpv_)
+    if (!can_control())
         return;
     int flag = muted ? 1 : 0;
-    mpv_set_property(static_cast<mpv_handle *>(mpv_), "mute", MPV_FORMAT_FLAG, &flag);
+    log_mpv(mpv_set_property(static_cast<mpv_handle *>(mpv_), "mute", MPV_FORMAT_FLAG, &flag), "mute");
     muted_ = muted;
 }
 
 void Player::toggle_mute() {
-    if (!mpv_)
+    if (!can_control())
         return;
     const char *cmd[] = {"cycle", "mute", nullptr};
-    mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "mute");
 }
 
 void Player::set_audio_track(int id) {
-    if (!mpv_)
+    if (!can_control())
         return;
     if (id <= 0) {
-        mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "aid", "no");
+        log_mpv(mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "aid", "no"), "aid");
         return;
     }
     int64_t value = id;
-    mpv_set_property(static_cast<mpv_handle *>(mpv_), "aid", MPV_FORMAT_INT64, &value);
+    log_mpv(mpv_set_property(static_cast<mpv_handle *>(mpv_), "aid", MPV_FORMAT_INT64, &value), "aid");
 }
 
 void Player::set_subtitle_track(int id) {
-    if (!mpv_)
+    if (!can_control())
         return;
     if (id <= 0) {
-        mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "sid", "no");
+        log_mpv(mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "sid", "no"), "sid");
         return;
     }
     int64_t value = id;
-    mpv_set_property(static_cast<mpv_handle *>(mpv_), "sid", MPV_FORMAT_INT64, &value);
+    log_mpv(mpv_set_property(static_cast<mpv_handle *>(mpv_), "sid", MPV_FORMAT_INT64, &value), "sid");
+}
+
+void Player::set_subtitle_margin(int scaled_px) {
+    if (scaled_px < 0)
+        scaled_px = 0;
+    if (scaled_px == subtitle_margin_)
+        return;
+    subtitle_margin_ = scaled_px;
+    if (!can_control())
+        return;
+    int64_t value = scaled_px;
+    log_mpv(mpv_set_property(static_cast<mpv_handle *>(mpv_), "sub-margin-y", MPV_FORMAT_INT64, &value),
+            "sub-margin-y");
+    if (lunduke_video_debug()) {
+        int64_t got = -1;
+        if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "sub-margin-y", MPV_FORMAT_INT64, &got) >= 0)
+            lv_log("sub-margin-y=%lld\n", static_cast<long long>(got));
+    }
 }
 
 std::string Player::take_error() {
@@ -409,7 +552,8 @@ std::string Player::take_error() {
 }
 
 void Player::note_error(const std::string &message) {
-    std::fprintf(stderr, "lunduke-video: %s\n", message.c_str());
+    // One line here. The window shows the dialog and must not print it again.
+    lv_log("lunduke-video: %s\n", message.c_str());
     pending_error_ = message;
     signal_state_.emit();
 }
@@ -419,10 +563,12 @@ void Player::on_request_frame() {
 }
 
 void Player::on_mpv_events() {
-    if (!mpv_)
+    if (!can_control())
         return;
     bool any = false;
     while (true) {
+        if (shutdown_seen_)
+            break;
         mpv_event *ev = mpv_wait_event(static_cast<mpv_handle *>(mpv_), 0);
         if (!ev || ev->event_id == MPV_EVENT_NONE)
             break;
@@ -436,6 +582,13 @@ void Player::on_mpv_events() {
 void Player::handle_event(void *raw) {
     auto *ev = static_cast<mpv_event *>(raw);
     switch (ev->event_id) {
+    case MPV_EVENT_SHUTDOWN:
+        // The core is going away. Further mpv calls deadlock or fail; destroy
+        // happens later, on the GTK thread, after the render context.
+        shutdown_seen_ = true;
+        has_file_ = false;
+        note_error("Playback stopped because mpv shut down.");
+        break;
     case MPV_EVENT_PROPERTY_CHANGE: {
         auto *prop = static_cast<mpv_event_property *>(ev->data);
         if (!prop || !prop->name)
@@ -448,6 +601,8 @@ void Player::handle_event(void *raw) {
                 duration_ = 0;
             else if (name == "eof-reached")
                 eof_ = false;
+            else if (name == "path")
+                media_path_.clear();
             break;
         }
         if (name == "time-pos" && prop->format == MPV_FORMAT_DOUBLE && prop->data)
@@ -465,12 +620,18 @@ void Player::handle_event(void *raw) {
             if (idle_) {
                 has_file_ = false;
                 eof_ = false;
+                has_video_ = true;
             }
         } else if (name == "eof-reached" && prop->format == MPV_FORMAT_FLAG && prop->data) {
             eof_ = *static_cast<int *>(prop->data) != 0;
         } else if (name == "media-title" && prop->format == MPV_FORMAT_STRING && prop->data) {
             const char *text = *static_cast<char **>(prop->data);
             media_title_ = text ? text : "";
+        } else if (name == "path" && prop->format == MPV_FORMAT_STRING && prop->data) {
+            const char *text = *static_cast<char **>(prop->data);
+            media_path_ = text ? text : "";
+        } else if (name == "playlist-count" && prop->format == MPV_FORMAT_INT64 && prop->data) {
+            playlist_count_ = static_cast<int>(*static_cast<int64_t *>(prop->data));
         } else if (name == "track-list")
             refresh_tracks();
         break;
@@ -478,16 +639,29 @@ void Player::handle_event(void *raw) {
     case MPV_EVENT_FILE_LOADED:
         has_file_ = true;
         idle_ = false;
-        paused_ = false;
-        user_paused_ = false;
         eof_ = false;
+        // pause= is whatever mpv actually applied. Forcing it false made the
+        // controls say "playing" while a paused load stayed frozen at 0:00.
+        if (can_control()) {
+            int got = paused_ ? 1 : 0;
+            if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "pause", MPV_FORMAT_FLAG, &got) >= 0)
+                paused_ = got != 0;
+            char *path = nullptr;
+            if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "path", MPV_FORMAT_STRING, &path) >= 0 && path) {
+                media_path_ = path;
+                mpv_free(path);
+            }
+            int64_t count = playlist_count_;
+            if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "playlist-count", MPV_FORMAT_INT64, &count) >= 0)
+                playlist_count_ = static_cast<int>(count);
+        }
         refresh_tracks();
         break;
     case MPV_EVENT_END_FILE: {
         auto *end = static_cast<mpv_event_end_file *>(ev->data);
         if (end && end->reason == MPV_END_FILE_REASON_ERROR) {
             has_file_ = false;
-            std::string message = "Could not play that file.";
+            std::string message = "Could not play " + media_label() + ".";
             if (end->error < 0)
                 message += std::string(" ") + mpv_error_string(end->error);
             note_error(message);
@@ -495,9 +669,11 @@ void Player::handle_event(void *raw) {
         break;
     }
     case MPV_EVENT_LOG_MESSAGE: {
+        if (!lunduke_video_debug())
+            break;
         auto *log = static_cast<mpv_event_log_message *>(ev->data);
         if (log && log->text)
-            std::fprintf(stderr, "mpv: %s", log->text);
+            lv_log("mpv: %s", log->text);
         break;
     }
     default:
@@ -508,11 +684,12 @@ void Player::handle_event(void *raw) {
 void Player::refresh_tracks() {
     audio_.clear();
     subs_.clear();
-    if (!mpv_)
+    if (!can_control())
         return;
     mpv_node node;
     if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "track-list", MPV_FORMAT_NODE, &node) < 0)
         return;
+    bool any_video = false;
     if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
         for (int i = 0; i < node.u.list->num; ++i) {
             const mpv_node &item = node.u.list->values[i];
@@ -541,7 +718,14 @@ void Player::refresh_tracks() {
                 audio_.push_back(track);
             else if (type == "sub")
                 subs_.push_back(track);
+            else if (type == "video")
+                any_video = true;
         }
     }
+    const bool saw_tracks = node.format == MPV_FORMAT_NODE_ARRAY && node.u.list && node.u.list->num > 0;
     mpv_free_node_contents(&node);
+    // An empty list is "not ready yet", not an audio file. Audio-only files
+    // still have an audio track, so a non-empty list with no video is the signal.
+    if (saw_tracks)
+        has_video_ = any_video;
 }

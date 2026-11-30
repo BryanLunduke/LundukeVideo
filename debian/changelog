@@ -1,3 +1,14 @@
+lunduke-video (1.1.0-2) unstable; urgency=medium
+
+  * Fix playback after pause or end of file, one draw per frame, and
+    subtitles under the control bar.
+  * Queue every command-line file and URL, and correct recent files,
+    audio-only playback, errors, and the window class.
+  * Debian package fixes: quilt source, man page, metainfo dates, no
+    build-directory paths in the binary.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 03:30:00 +0000
+
 lunduke-video (1.1.0-1) unstable; urgency=medium
 
   * First LCOS 1.1 release: libmpv player replacing VLC; review fixes.

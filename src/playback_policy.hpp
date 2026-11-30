@@ -18,8 +18,8 @@ inline constexpr MpOption kBilinearScalers[] = {
 };
 
 // Builtin scripts still load when load-scripts=no. Names match mpv 0.40
-// (Debian trixie). Older libmpv may not know load-console, load-select, or
-// load-positioning; each one is set on its own and a missing name is ignored.
+// (Debian trixie). Older libmpv may not know every load-* switch (0.37 has
+// no load-commands); each one is set on its own and a missing name is ignored.
 inline constexpr MpOption kBuiltinScriptDisables[] = {
     {"ytdl", "no"},
     {"osc", "no"},
@@ -27,6 +27,8 @@ inline constexpr MpOption kBuiltinScriptDisables[] = {
     {"load-console", "no"},
     {"load-select", "no"},
     {"load-positioning", "no"},
+    {"load-commands", "no"},
+    {"load-auto-profiles", "no"},
 };
 
 inline constexpr unsigned kRenderWatchdogMs = 250;

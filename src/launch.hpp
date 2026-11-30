@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+// Command line, kept free of GTK so it can be checked without a display.
+// `--` ends options. `--help` and `--version` are handled before any window.
+
+struct LaunchRequest {
+    bool help = false;
+    bool version = false;
+    std::vector<std::string> items;
+    std::vector<std::string> unknown;
+};
+
+inline bool is_http_url(const std::string &text) {
+    return text.compare(0, 7, "http://") == 0 || text.compare(0, 8, "https://") == 0;
+}
+
+inline LaunchRequest parse_launch_args(int argc, char **argv) {
+    LaunchRequest request;
+    bool positional = false;
+    if (!argv)
+        return request;
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i] ? argv[i] : "";
+        if (!positional && std::strcmp(arg, "--") == 0) {
+            positional = true;
+            continue;
+        }
+        if (!positional && (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0)) {
+            request.help = true;
+            return request;
+        }
+        if (!positional && std::strcmp(arg, "--version") == 0) {
+            request.version = true;
+            return request;
+        }
+        if (!positional && arg[0] == '-') {
+            request.unknown.emplace_back(arg);
+            continue;
+        }
+        request.items.emplace_back(arg);
+    }
+    return request;
+}
+
+inline const char *launch_help_text() {
+    return
+        "Usage: lunduke-video [OPTION]... [FILE|URL]...\n"
+        "\n"
+        "Play video and audio. With more than one FILE, the first plays and\n"
+        "the rest are queued. Next and Previous move through that playlist.\n"
+        "\n"
+        "FILE may be a path, a file:// URI, or an http:// or https:// URL.\n"
+        "\n"
+        "Options:\n"
+        "  -h, --help     Show this help and exit\n"
+        "  --version      Show the version and exit\n"
+        "  --             Treat the remaining arguments as files\n";
+}

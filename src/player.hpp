@@ -27,7 +27,7 @@ public:
     Player(const Player &) = delete;
     Player &operator=(const Player &) = delete;
 
-    bool ok() const { return mpv_ != nullptr; }
+    bool ok() const { return mpv_ != nullptr && !shutdown_seen_; }
     bool gl_ready() const { return render_ != nullptr; }
     const std::string &init_error() const { return init_error_; }
 
@@ -35,18 +35,25 @@ public:
     // x11_display is the X11 Display* (XLibre). It is not used as a window.
     bool init_gl(void *x11_display);
     // Frees the render context. The GL context must be current, except when
-    // no context was created.
+    // no context was created. The handle is destroyed later, never here.
     void shutdown_gl();
-    // Draws one frame. Returns true when libmpv still wants another redraw.
-    bool render(int width_px, int height_px);
+    // Draws the current frame when mpv reports one, or when the drawable
+    // size changed. Does not ask GTK for another draw.
+    void render(int width_px, int height_px);
 
     // GL is unusable. Later opens are skipped and current playback is stopped.
     void block_video(const std::string &message);
     bool video_blocked() const { return video_blocked_; }
     const std::string &video_block_reason() const { return video_block_reason_; }
 
-    void load_file(const std::string &path);
+    // Replace the current file and start playing, even if the previous file
+    // was paused or held open at EOF.
+    bool load_file(const std::string &path);
+    // First entry replaces and plays. The rest are appended.
+    void load_playlist(const std::vector<std::string> &paths);
     void load_subtitle(const std::string &path);
+    void playlist_next();
+    void playlist_prev();
     void toggle_pause();
     void seek_relative(double seconds);
     // keyframes is the fast seek used while a slider thumb is held.
@@ -56,15 +63,22 @@ public:
     void toggle_mute();
     void set_audio_track(int id);
     void set_subtitle_track(int id);
+    // Extra bottom margin, in render pixels, so subtitles clear the bar.
+    void set_subtitle_margin(int scaled_px);
 
     bool has_file() const { return has_file_; }
+    bool has_video() const { return has_video_; }
     bool paused() const { return paused_; }
     bool idle() const { return idle_; }
     bool muted() const { return muted_; }
+    int playlist_count() const { return playlist_count_; }
+    int subtitle_margin() const { return subtitle_margin_; }
+    int render_count() const { return render_count_; }
     double position() const { return position_; }
     double duration() const { return duration_; }
     double volume() const { return volume_; }
     const std::string &media_title() const { return media_title_; }
+    const std::string &media_path() const { return media_path_; }
     const std::vector<Track> &audio_tracks() const { return audio_; }
     const std::vector<Track> &subtitle_tracks() const { return subs_; }
 
@@ -76,14 +90,21 @@ public:
 
 private:
     void create_core();
+    void destroy_mpv();
     void apply_software_gl_workaround();
     void on_mpv_events();
     void on_request_frame();
     void handle_event(void *event);
     void refresh_tracks();
     void note_error(const std::string &message);
+    void log_mpv(int err, const char *what) const;
     void log_frame_sample(int fbo, int width, int height);
     void resume_after_eof();
+    void sync_pause_property();
+    void observe(const char *name, int format);
+    bool can_control() const;
+    void playlist_step(bool next);
+    std::string media_label() const;
 
     static void wakeup_thunk(void *data);
     static void update_thunk(void *data);
@@ -95,6 +116,7 @@ private:
     std::string pending_error_;
 
     bool has_file_ = false;
+    bool has_video_ = true;
     bool paused_ = true;
     // True only when the user paused. EOF with keep-open also sets paused_.
     bool user_paused_ = true;
@@ -102,11 +124,18 @@ private:
     bool idle_ = true;
     bool muted_ = false;
     bool video_blocked_ = false;
+    bool shutdown_seen_ = false;
     std::string video_block_reason_;
     double position_ = 0;
     double duration_ = 0;
     double volume_ = 100;
+    int playlist_count_ = 0;
+    int subtitle_margin_ = 0;
+    int rendered_w_ = 0;
+    int rendered_h_ = 0;
+    int render_count_ = 0;
     std::string media_title_;
+    std::string media_path_;
     std::vector<Track> audio_;
     std::vector<Track> subs_;
 
@@ -121,4 +150,5 @@ private:
 
     bool render_logged_ = false;
     bool frame_logged_ = false;
+    bool render_error_logged_ = false;
 };

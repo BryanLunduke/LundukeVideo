@@ -117,13 +117,15 @@ static void test_option_names() {
     expect(has_option(kBilinearScalers, scaler_count, "scale", "bilinear"), "scale");
     expect(has_option(kBilinearScalers, scaler_count, "cscale", "bilinear"), "cscale");
     expect(has_option(kBilinearScalers, scaler_count, "dscale", "bilinear"), "dscale");
-    expect(script_count == 6, "six script switches");
+    expect(script_count == 8, "eight script switches");
     expect(has_option(kBuiltinScriptDisables, script_count, "ytdl", "no"), "ytdl");
     expect(has_option(kBuiltinScriptDisables, script_count, "osc", "no"), "osc");
     expect(has_option(kBuiltinScriptDisables, script_count, "load-stats-overlay", "no"), "stats");
     expect(has_option(kBuiltinScriptDisables, script_count, "load-console", "no"), "console");
     expect(has_option(kBuiltinScriptDisables, script_count, "load-select", "no"), "select");
     expect(has_option(kBuiltinScriptDisables, script_count, "load-positioning", "no"), "positioning");
+    expect(has_option(kBuiltinScriptDisables, script_count, "load-commands", "no"), "commands");
+    expect(has_option(kBuiltinScriptDisables, script_count, "load-auto-profiles", "no"), "auto-profiles");
 }
 
 static void test_mpv_accepts_options() {
@@ -137,8 +139,10 @@ static void test_mpv_accepts_options() {
         const int err = mpv_set_option_string(mpv, option.name, option.value);
         expect(err >= 0, option.name);
     }
-    for (const MpOption &option : kBuiltinScriptDisables)
-        (void)mpv_set_option_string(mpv, option.name, option.value);
+    for (const MpOption &option : kBuiltinScriptDisables) {
+        const int err = mpv_set_option_string(mpv, option.name, option.value);
+        expect(err >= 0 || err == MPV_ERROR_OPTION_NOT_FOUND, option.name);
+    }
 
     const int missing = mpv_set_option_string(mpv, "lunduke-video-no-such-option", "no");
     expect(missing == MPV_ERROR_OPTION_NOT_FOUND, "unknown option is reported and not fatal");

@@ -2,20 +2,23 @@
 
 #include "application.hpp"
 
+#include "debug.hpp"
+#include "launch.hpp"
+
 #include <gdk/gdkx.h>
 #include <gdkmm/pixbuf.h>
 
-#include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 namespace {
 
-#ifndef LUNDUKE_VIDEO_ICON_SOURCE
-#define LUNDUKE_VIDEO_ICON_SOURCE ""
-#endif
 #ifndef LUNDUKE_VIDEO_ICON_INSTALLED
 #define LUNDUKE_VIDEO_ICON_INSTALLED ""
+#endif
+#ifndef LUNDUKE_VIDEO_VERSION
+#define LUNDUKE_VIDEO_VERSION "1.1.0"
 #endif
 
 }  // namespace
@@ -32,10 +35,14 @@ void App::on_startup() {
     Gtk::Application::on_startup();
     Glib::set_application_name("Lunduke Video");
     Glib::set_prgname("lunduke-video");
+    // gtk_init capitalizes the program class ("Lunduke-video"). The desktop
+    // file's StartupWMClass is the lowercase name, so set it again now, before
+    // the window exists.
+    gdk_set_program_class("lunduke-video");
 
     GdkDisplay *display = gdk_display_get_default();
     if (!display || !GDK_IS_X11_DISPLAY(display)) {
-        std::fprintf(stderr, "lunduke-video: an X11 display is required (XLibre).\n");
+        lv_log("lunduke-video: an X11 display is required (XLibre).\n");
         std::exit(1);
     }
 
@@ -52,30 +59,46 @@ void App::on_activate() {
 void App::on_open(const Gio::Application::type_vec_files &files, const Glib::ustring &) {
     ensure_window();
     window_->present();
-    if (!files.empty()) {
-        const std::string path = files[0]->get_path();
+    std::vector<std::string> inputs;
+    for (const auto &file : files) {
+        if (!file)
+            continue;
+        const std::string path = file->get_path();
         if (!path.empty())
-            window_->open_path(path);
+            inputs.push_back(path);
+        else {
+            const std::string uri = file->get_uri();
+            if (!uri.empty())
+                inputs.push_back(uri);
+        }
     }
+    if (!inputs.empty())
+        window_->open_inputs(inputs, Glib::get_current_dir());
 }
 
 int App::on_command_line(const Glib::RefPtr<Gio::ApplicationCommandLine> &command_line) {
-    ensure_window();
-    activate();
     int argc = 0;
     char **argv = command_line->get_arguments(argc);
-    for (int i = 1; argv && i < argc; ++i) {
-        const std::string arg = argv[i] ? argv[i] : "";
-        if (arg == "--")
-            continue;
-        if (!arg.empty() && arg[0] == '-') {
-            std::fprintf(stderr, "lunduke-video: unknown option %s\n", arg.c_str());
-            continue;
-        }
-        open_argument(arg, command_line->get_cwd());
-        break;
-    }
+    const LaunchRequest request = parse_launch_args(argc, argv);
     g_strfreev(argv);
+
+    // Local --help/--version already exited in main(). A second instance can
+    // still deliver them here, after the primary window exists.
+    if (request.help) {
+        command_line->print(launch_help_text());
+        return 0;
+    }
+    if (request.version) {
+        command_line->print(std::string("lunduke-video ") + LUNDUKE_VIDEO_VERSION + "\n");
+        return 0;
+    }
+    for (const std::string &option : request.unknown)
+        lv_log("lunduke-video: unknown option %s\n", option.c_str());
+
+    ensure_window();
+    window_->present();
+    if (!request.items.empty())
+        window_->open_inputs(request.items, command_line->get_cwd());
     return 0;
 }
 
@@ -96,18 +119,16 @@ void App::ensure_window() {
 }
 
 void App::install_icon() {
-    const char *paths[] = {LUNDUKE_VIDEO_ICON_INSTALLED, LUNDUKE_VIDEO_ICON_SOURCE, nullptr};
-    for (int i = 0; paths[i] != nullptr; ++i) {
-        if (paths[i][0] == '\0')
-            continue;
-        if (!Glib::file_test(paths[i], Glib::FILE_TEST_EXISTS))
-            continue;
+    // The installed theme icon. The source-tree path is not compiled in, so a
+    // packaged binary does not carry the build directory.
+    const char *installed = LUNDUKE_VIDEO_ICON_INSTALLED;
+    if (installed[0] != '\0' && Glib::file_test(installed, Glib::FILE_TEST_EXISTS)) {
         try {
-            auto pixbuf = Gdk::Pixbuf::create_from_file(paths[i], 128, 128, true);
+            auto pixbuf = Gdk::Pixbuf::create_from_file(installed, 128, 128, true);
             Gtk::Window::set_default_icon(pixbuf);
             return;
         } catch (const Glib::Error &error) {
-            std::fprintf(stderr, "lunduke-video: icon %s: %s\n", paths[i], error.what().c_str());
+            lv_log("lunduke-video: icon %s: %s\n", installed, error.what().c_str());
         }
     }
     Gtk::Window::set_default_icon_name("org.lunduke.LundukeVideo");
@@ -125,14 +146,7 @@ void App::install_accels() {
     set_accels_for_action("win.fullscreen", {"f"});
     set_accels_for_action("win.leave-fullscreen", {"Escape"});
     set_accels_for_action("win.mute", {"m"});
+    set_accels_for_action("win.playlist-next", {"Page_Down"});
+    set_accels_for_action("win.playlist-prev", {"Page_Up"});
     set_accels_for_action("win.quit", {"q", "<Primary>q"});
-}
-
-void App::open_argument(const std::string &path, const std::string &cwd) {
-    if (!window_)
-        return;
-    if (path.compare(0, 7, "file://") == 0 || Glib::path_is_absolute(path))
-        window_->open_path(path);
-    else
-        window_->open_path(Glib::build_filename(cwd, path));
 }

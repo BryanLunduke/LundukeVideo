@@ -24,11 +24,14 @@ meson test -C build
 ```sh
 ./build/lunduke-video
 ./build/lunduke-video /path/to/video.mp4
+./build/lunduke-video a.mp4 b.mkv https://example.com/c.webm
+./build/lunduke-video --help
+./build/lunduke-video --version
 ```
 
-Drop a file on the window, or use Open. `lunduke-video FILE` plays that file.
+Drop files on the window, or use Open. More than one file is a playlist: the first plays and the rest wait. Paths, file:// URIs, and http(s) URLs are accepted. `--` ends options.
 
-`LUNDUKE_VIDEO_DEBUG=1` prints playback state, overlay visibility, fullscreen, and the first non-black frame sample on stderr.
+`LUNDUKE_VIDEO_DEBUG=1` prints playback state, overlay visibility, fullscreen, and the first non-black frame sample on stderr. It also leaves mpv's hardware-decoder probe messages visible. A normal run hides that noise.
 
 ## Package
 
@@ -36,4 +39,4 @@ Drop a file on the window, or use Open. `lunduke-video FILE` plays that file.
 packaging/build-deb.sh
 ```
 
-That writes `packaging/debs/lunduke-video_1.1.0-1_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is the source-package skeleton (`dpkg-buildpackage`, package `lunduke-video`, version `1.1.0-1`).
+That writes `packaging/debs/lunduke-video_1.1.0-2_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-2`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.
