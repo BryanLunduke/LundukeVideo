@@ -87,13 +87,9 @@ public:
     // already been put back to no effect for this session.
     bool take_effect_failure();
     // True once, after a frame was drawn with the shader that was just set
-    // and no compile error has arrived. The window saves the choice then.
+    // and the log queue from that draw had no compile error. The window
+    // saves the choice then.
     bool take_shader_confirm();
-    // Compile every shader once on this GL context, at the size the picture
-    // is being drawn. libmpv compiles inside the render call, on this thread,
-    // and a compile at another size does not make this size cheap. GL is current.
-    void warm_shaders(const std::vector<std::string> &paths, int width_px, int height_px);
-    sigc::signal<void> signal_effects_idle() { return signal_effects_idle_; }
 
     bool has_file() const { return has_file_; }
     // True from the load request until FILE_LOADED or a failed open.
@@ -136,8 +132,6 @@ private:
     void restore_fbo_format(bool async_set);
     void request_redraw();
     void note_shader_failure(const std::string &why);
-    void set_shader_sync(const std::string &path);
-    bool shader_path_warmed(const std::string &path) const;
     void on_mpv_events();
     void on_request_frame();
     // True when the window should refresh. A time-pos tick inside the same
@@ -273,20 +267,14 @@ private:
     bool shader_fallback_ = false;
     bool effect_failure_pending_ = false;
     bool shader_confirm_armed_ = false;
+    // A frame has been drawn. The save waits until the log queue from that
+    // draw has been drained, because the compile error arrives as a log.
+    bool shader_confirm_pending_ = false;
     bool shader_confirm_ready_ = false;
-    bool warm_requested_ = false;
-    bool warming_ = false;
-    // Logs from the idle precompile are drained on the next wakeup. They are
-    // not a failure of the effect the user is watching.
-    bool suppress_shader_logs_ = false;
     bool fbo_rgba8_ = false;
-    int warmed_w_ = 0;
-    int warmed_h_ = 0;
     std::vector<std::string> pending_shaders_;
     std::vector<std::string> applied_shaders_;
-    std::vector<std::string> warmed_shaders_;
     sigc::signal<void, int> signal_before_gl_;
-    sigc::signal<void> signal_effects_idle_;
 
     uint64_t next_reply_ = 1;
     std::unordered_map<uint64_t, AsyncReply> replies_;

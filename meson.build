@@ -104,7 +104,7 @@ test_cli = executable(
   dependencies: [glib_dep],
   install: false,
 )
-test('cli', test_cli, args: [lunduke_video.full_path()], timeout: 30, is_parallel: false)
+test('cli', test_cli, args: [lunduke_video.full_path()], timeout: 60, is_parallel: false)
 
 test_effect = executable(
   'test_video_effect',

@@ -89,10 +89,11 @@ private:
     void load_video_effect_choice(const std::string &launch_effect);
     void on_before_gl(int scale);
     void apply_video_effect(VideoEffect effect, int scale, bool persist);
-    void on_effects_idle();
-    std::vector<std::string> shader_warm_paths() const;
     void sync_effect_menu();
-    void remember_effect();
+    // provisional is a choice that still might fail to compile. The previous
+    // file is kept and put back if it does. None is final.
+    void remember_effect(bool provisional);
+    void rollback_uncommitted_effect();
     std::string effect_state_path() const;
     std::string shader_file_for(VideoEffect effect, int scale) const;
     void arm_render_recovery();
@@ -200,7 +201,9 @@ private:
     bool save_effect_ = false;
     bool effect_fail_logged_ = false;
     bool save_when_ready_ = false;
-    bool effects_idle_scheduled_ = false;
+    bool uncommitted_save_ = false;
+    bool effect_snapshot_existed_ = false;
+    std::string effect_snapshot_;
     VideoEffect save_target_ = VideoEffect::Off;
     bool effect_save_logged_ = false;
     bool fullscreen_menu_valid_ = false;

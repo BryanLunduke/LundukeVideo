@@ -15,7 +15,6 @@
 #include <X11/Xlib.h>
 
 #include <atomic>
-#include <chrono>
 #include <clocale>
 #include <cstdint>
 #include <cstdlib>
@@ -495,39 +494,6 @@ static void test_live_switch(const std::string &media, const std::string &shader
     expect(gray(effected, 40), "effect is grayscale");
 
     const char *clr[] = {"change-list", "glsl-shaders", "clr", "", nullptr};
-    // The color shader has not been compiled in this context. Time one draw,
-    // then draw it again after a clear. The second draw is the cache hit a
-    // later switch gets once the idle precompile has rendered the shader.
-    const auto slash = shader.rfind('/');
-    const std::string color_shader =
-        (slash == std::string::npos ? std::string("crt-color.glsl") : shader.substr(0, slash) + "/crt-color.glsl");
-    auto time_shader = [&](const char *path) -> long {
-        const char *cmd[] = {"change-list", "glsl-shaders", "set", path, nullptr};
-        if (mpv_command(mpv, cmd) < 0)
-            return -1;
-        mpv_opengl_fbo once{};
-        once.fbo = static_cast<int>(fbo);
-        once.w = width;
-        once.h = height;
-        int flip_once = 1;
-        int block_once = 0;
-        mpv_render_param once_params[] = {
-            {MPV_RENDER_PARAM_OPENGL_FBO, &once},
-            {MPV_RENDER_PARAM_FLIP_Y, &flip_once},
-            {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block_once},
-            {MPV_RENDER_PARAM_INVALID, nullptr},
-        };
-        const auto t0 = std::chrono::steady_clock::now();
-        mpv_render_context_render(ctx, once_params);
-        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    };
-    const long cold_ms = time_shader(color_shader.c_str());
-    expect(mpv_command(mpv, clr) >= 0, "clear before warm switch");
-    const long warm_ms = time_shader(color_shader.c_str());
-    std::cout << "shader switch cold=" << cold_ms << "ms warm=" << warm_ms << "ms\n";
-    expect(warm_ms >= 0 && warm_ms < 50, "a same-size switch stays under 50 ms");
-    expect(mpv_command(mpv, clr) >= 0, "clear after warm switch");
-
     // Shaders cleared, then the framebuffer format, then dumb mode back on.
     expect(mpv_command(mpv, clr) >= 0, "clear shader");
     expect(mpv_set_property_string(mpv, "fbo-format", "auto") >= 0, "restore framebuffer");

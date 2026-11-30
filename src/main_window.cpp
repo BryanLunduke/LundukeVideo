@@ -26,6 +26,7 @@
 #include <iterator>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 #ifndef LUNDUKE_VIDEO_SHADER_DIR
@@ -108,7 +109,6 @@ MainWindow::MainWindow(const std::string &launch_effect) : video_(player_) {
     player_.signal_before_gl().connect(sigc::mem_fun(*this, &MainWindow::on_before_gl));
 
     state_conn_ = player_.signal_state().connect(sigc::mem_fun(*this, &MainWindow::on_player_state));
-    player_.signal_effects_idle().connect(sigc::mem_fun(*this, &MainWindow::on_effects_idle));
     frame_conn_ = player_.signal_frame().connect([this] {
         // Unmapped or unrealized draws are dropped, and mpv will not ask
         // again until this one is acknowledged. A one-shot retry covers that.
@@ -564,12 +564,15 @@ void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::
 
 void MainWindow::on_player_state() {
     if (player_.take_effect_failure()) {
-        // The shader did not load. This session plays with no effect. A choice
-        // that has not been confirmed is dropped, so a broken effect is not
-        // saved over the previous one.
+        // The shader did not load. This session plays with no effect. A write
+        // that raced the compile error is put back, so the previous choice stays.
         save_when_ready_ = false;
+        rollback_uncommitted_effect();
         effect_ = VideoEffect::Off;
         sync_effect_menu();
+    } else if (player_.take_shader_confirm() && save_when_ready_ && effect_ == save_target_) {
+        save_when_ready_ = false;
+        remember_effect(true);
     }
     const bool had = have_file_;
     const bool was_paused = was_paused_;
@@ -690,42 +693,6 @@ void MainWindow::sync_fullscreen_item() {
     fullscreen_item_.set_use_underline(true);
 }
 
-std::vector<std::string> MainWindow::shader_warm_paths() const {
-    const int scale = std::max(1, video_.get_scale_factor());
-    std::vector<std::string> paths;
-    for (const VideoEffect effect : {VideoEffect::Bw, VideoEffect::Color, VideoEffect::Vhs}) {
-        const std::string path = shader_file_for(effect, scale);
-        if (!path.empty())
-            paths.push_back(path);
-    }
-    return paths;
-}
-
-void MainWindow::on_effects_idle() {
-    if (effects_idle_scheduled_)
-        return;
-    effects_idle_scheduled_ = true;
-    auto alive = alive_;
-    Glib::signal_idle().connect_once([this, alive] {
-        effects_idle_scheduled_ = false;
-        if (!alive || !*alive)
-            return;
-        if (player_.take_shader_confirm() && save_when_ready_ && effect_ == save_target_) {
-            save_when_ready_ = false;
-            remember_effect();
-        }
-        if (!video_.get_realized() || video_.has_error() || !player_.has_file())
-            return;
-        // The compiler runs on this thread, at the size of this picture.
-        // A compile at another size does not make a switch at this size cheap.
-        video_.make_current();
-        const int scale = std::max(1, video_.get_scale_factor());
-        const int width = std::max(0, video_.get_allocated_width()) * scale;
-        const int height = std::max(0, video_.get_allocated_height()) * scale;
-        player_.warm_shaders(shader_warm_paths(), width, height);
-    });
-}
-
 std::string MainWindow::effect_state_path() const {
     return Glib::build_filename(Glib::get_user_data_dir(), "lunduke-video", "state");
 }
@@ -802,13 +769,51 @@ void MainWindow::sync_effect_menu() {
     rebuilding_menu_ = false;
 }
 
-void MainWindow::remember_effect() {
-    if (save_video_effect(effect_state_path(), effect_))
+void MainWindow::remember_effect(bool provisional) {
+    const std::string path = effect_state_path();
+    if (provisional && !uncommitted_save_) {
+        std::ifstream in(path);
+        effect_snapshot_existed_ = static_cast<bool>(in);
+        if (effect_snapshot_existed_)
+            effect_snapshot_.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        else
+            effect_snapshot_.clear();
+        uncommitted_save_ = true;
+    } else if (!provisional) {
+        uncommitted_save_ = false;
+    }
+    if (save_video_effect(path, effect_))
         return;
     if (effect_save_logged_)
         return;
     effect_save_logged_ = true;
     lv_log("lunduke-video: could not save the video effect\n");
+}
+
+void MainWindow::rollback_uncommitted_effect() {
+    if (!uncommitted_save_)
+        return;
+    const std::string path = effect_state_path();
+    uncommitted_save_ = false;
+    if (!effect_snapshot_existed_) {
+        unlink(path.c_str());
+        return;
+    }
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out)
+            return;
+        out << effect_snapshot_;
+        if (!out.good()) {
+            unlink(tmp.c_str());
+            return;
+        }
+    }
+    if (rename(tmp.c_str(), path.c_str()) != 0)
+        unlink(tmp.c_str());
+    else
+        chmod(path.c_str(), 0600);
 }
 
 void MainWindow::apply_video_effect(VideoEffect effect, int scale, bool persist) {
@@ -843,14 +848,16 @@ void MainWindow::apply_video_effect(VideoEffect effect, int scale, bool persist)
     // video track on libmpv 0.40 and blacks the picture out.
     if (player_.gl_ready() && (changed || failed))
         player_.apply_shaders();
+    if (persist)
+        uncommitted_save_ = false;
     if (failed)
         save_when_ready_ = false;
     else if (persist && effect_ == VideoEffect::Off) {
         save_when_ready_ = false;
-        remember_effect();
+        remember_effect(false);
     } else if (persist) {
-        // The compile happens later, inside the render. Write the file only
-        // after a frame has been drawn with this shader.
+        // The compile happens later, inside the render, and the error log
+        // arrives after that draw. Write only once that log has been checked.
         save_when_ready_ = true;
         save_target_ = effect_;
     }

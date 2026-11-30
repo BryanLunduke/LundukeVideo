@@ -1,3 +1,16 @@
+lunduke-video (1.1.0-11) unstable; urgency=medium
+
+  * V10-H1: Shaders are compiled on demand again, inside the first draw
+    that uses one. The idle precompile, and its blocking libmpv calls,
+    is gone. Startup, None, and resize no longer wait on it.
+  * V10-M1: A broken shader from the menu or from --effect is logged
+    once, that session plays with no effect, and the previous saved
+    choice is left in place. A missing shader is unchanged.
+  * L6 stays: on llvmpipe and softpipe an effect uses fbo-format=rgba8,
+    and None or a failed shader puts it back to auto.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 22:50:00 +0000
+
 lunduke-video (1.1.0-10) unstable; urgency=medium
 
   * L5: After a frame, each effect shader is compiled once while idle, at
