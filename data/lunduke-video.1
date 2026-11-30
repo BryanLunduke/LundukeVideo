@@ -46,6 +46,14 @@ Print the version and exit without opening a window.
 .BI \-\-display " DISPLAY"
 X display to open. This is the standard GTK option. It is applied before the
 toolkit starts, so the window appears on that display.
+When a
+.B lunduke-video
+window is already open,
+.B \-\-display
+starts a separate window on the requested display.
+Without
+.BR \-\-display ,
+a second launch is handed to the window that is already open.
 .TP
 .B \-\-
 The remaining arguments are files, even when they start with a dash.
@@ -87,6 +95,14 @@ Open a file.
 .TP
 .BR q ", " Ctrl+q
 Quit.
+.SH MOUSE
+.TP
+.B Double-click
+Double-click the video to toggle fullscreen.
+.TP
+.B Right-click
+Right-click the video to open the menu. The menu has Open, recent files,
+play and pause, the playlist, subtitle and audio tracks, and Quit.
 .SH ENVIRONMENT
 .TP
 .B LUNDUKE_VIDEO_DEBUG

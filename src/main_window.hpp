@@ -12,6 +12,11 @@
 #include <string>
 #include <vector>
 
+struct RecentRow {
+    std::string uri;
+    std::string label;
+};
+
 class MainWindow : public Gtk::ApplicationWindow {
 public:
     MainWindow();
@@ -55,7 +60,11 @@ private:
     void quit();
 
     void show_context_menu(const GdkEvent *event);
-    void rebuild_dynamic_menus();
+    void rebuild_track_menus();
+    void ensure_recent_menu();
+    void load_recent_rows();
+    void fill_recent_menu();
+    void watch_recent_manager();
     void clear_menu(Gtk::Menu &menu);
     void show_error(const std::string &message, bool already_logged = false);
     void schedule_error_dialog();
@@ -71,7 +80,9 @@ private:
     void sync_cursor();
     void update_transport();
     void sync_fullscreen_item();
-    void ensure_render_watchdog();
+    void arm_render_recovery();
+    void show_opening(const std::string &base);
+    void show_empty_screen();
     bool playback_target_focused() const;
     void end_seek_drag();
 
@@ -137,10 +148,19 @@ private:
     sigc::connection frame_conn_;
     sigc::connection hide_conn_;
     sigc::connection render_watch_conn_;
+    sigc::connection recent_changed_conn_;
 
     std::string opened_path_;
     std::string last_local_folder_;
     std::string last_recent_path_;
+    std::string recent_query_path_;
+    std::vector<RecentRow> recent_rows_;
+    bool recent_rows_valid_ = false;
+    bool recent_menu_filled_ = false;
+    bool recent_watch_ready_ = false;
+    bool empty_is_opening_ = false;
+    // Name last painted in the center Opening label. Not the window title.
+    std::string opening_label_;
     int remembered_serial_ = 0;
     std::string shown_base_;
     bool have_file_ = false;

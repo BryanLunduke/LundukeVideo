@@ -10,9 +10,13 @@
 // errors only (msg-level=all=error) and leaves the process stderr alone.
 // libcuda, VDPAU, ALSA, and JACK can still write their own lines.
 
+// Read once. This is called on every rendered frame and on every state change.
 inline bool lunduke_video_debug() {
-    const char *value = std::getenv("LUNDUKE_VIDEO_DEBUG");
-    return value != nullptr && value[0] != '\0' && value[0] != '0';
+    static const bool enabled = [] {
+        const char *value = std::getenv("LUNDUKE_VIDEO_DEBUG");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
+    return enabled;
 }
 
 inline void lv_log(const char *fmt, ...) {

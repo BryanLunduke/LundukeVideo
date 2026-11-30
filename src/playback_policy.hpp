@@ -15,12 +15,15 @@ struct MpOption {
 };
 
 // Bilinear avoids mpv's default high-quality scaler path, which paints black
-// or 1-bit noise on llvmpipe.
+// or 1-bit noise on llvmpipe. Applied only for a software renderer.
 inline constexpr MpOption kBilinearScalers[] = {
     {"scale", "bilinear"},
     {"cscale", "bilinear"},
     {"dscale", "bilinear"},
 };
+
+// Enough threads for 1080p without the default (one per core) frame pool.
+inline constexpr const char *kDecoderThreads = "4";
 
 // Builtin scripts still load when load-scripts=no. Names match mpv 0.40
 // (Debian trixie). Older libmpv may not know every load-* switch (0.37 has
@@ -36,7 +39,9 @@ inline constexpr MpOption kBuiltinScriptDisables[] = {
     {"load-auto-profiles", "no"},
 };
 
-inline constexpr unsigned kRenderWatchdogMs = 250;
+// One retry after a frame update that could not be drawn (unmapped, or not
+// yet realized). No timer runs while frames are being drawn.
+inline constexpr unsigned kRenderRecoveryMs = 250;
 
 // mpv 0.38 made loadfile's third argument a playlist index. "pause=no" in
 // that slot is rejected ("must be an integer") and the file never opens.
@@ -140,6 +145,12 @@ inline bool ascii_contains_ci(const char *haystack, const char *needle) {
 // True when glGetString(GL_RENDERER) names a software rasterizer.
 inline bool software_gl_renderer(const char *renderer) {
     return ascii_contains_ci(renderer, "llvmpipe") || ascii_contains_ci(renderer, "softpipe");
+}
+
+// Bilinear scaling and gpu-dumb-mode are for software rasterizers. Real GPUs
+// keep mpv's normal scalers.
+inline bool use_software_scalers(const char *renderer) {
+    return software_gl_renderer(renderer);
 }
 
 inline const char *absolute_seek_mode(bool dragging) {
@@ -309,8 +320,24 @@ inline bool resume_playback_after_seek(bool eof_reached, bool user_paused) {
     return eof_reached && !user_paused;
 }
 
-inline bool render_watchdog_active(bool have_file, bool paused, bool video_blocked) {
-    return have_file && !paused && !video_blocked;
+// drawable means the GL widget can paint this frame. A recovery timer is
+// armed only when it cannot, so playing does not schedule redraws.
+inline bool render_recovery_needed(bool have_file, bool paused, bool video_blocked, bool drawable) {
+    return have_file && !paused && !video_blocked && !drawable;
+}
+
+// time-pos arrives about once per frame. The controls follow a new second, a
+// seek, or the first sample. A small forward step inside the same second does
+// not redraw the bar. Dragging the bar is handled by the scale itself.
+inline bool playback_ui_tick(bool have_previous, double previous, double position) {
+    if (!have_previous || !std::isfinite(position) || !std::isfinite(previous))
+        return true;
+    const double step = position - previous;
+    const auto sec = static_cast<long long>(std::floor(position));
+    const auto prev_sec = static_cast<long long>(std::floor(previous));
+    if (sec != prev_sec)
+        return true;
+    return step < -0.05 || step > 0.75;
 }
 
 // space and Return are not application accelerators. They apply only when
@@ -357,4 +384,76 @@ inline bool take_overlay_label_update(bool overlay_visible, bool &dirty, bool te
         return false;
     dirty = false;
     return true;
+}
+
+// A minimized window is not drawn. Hide video only when an audio track is
+// selected. vid=no on a video-only file selects no streams, so mpv rejects
+// that file and a playlist skips it.
+inline bool suspend_video_decode(bool minimized, bool audio_selected) {
+    return minimized && audio_selected;
+}
+
+enum class PlaybackSurface { Opening, Playing, Empty };
+
+// A load that has not finished replaces the previous file on screen. The
+// opening state wins even when the old file is still loaded.
+inline PlaybackSurface playback_surface(bool load_in_flight, bool has_file) {
+    if (load_in_flight)
+        return PlaybackSurface::Opening;
+    if (has_file)
+        return PlaybackSurface::Playing;
+    return PlaybackSurface::Empty;
+}
+
+// The center "Opening …" text remembers the name it last painted. The window
+// title is updated earlier, so comparing against that name skips the label.
+inline bool opening_label_needs_update(bool label_is_opening, const std::string &painted,
+                                       const std::string &requested) {
+    return !label_is_opening || painted != requested;
+}
+
+inline bool recent_mime_is_media(const std::string &mime) {
+    return (mime.size() >= 6 && mime.compare(0, 6, "video/") == 0) ||
+           (mime.size() >= 6 && mime.compare(0, 6, "audio/") == 0);
+}
+
+// Extension is a fallback for bookmarks with no real type. A known non-media
+// type such as text/vnd.trolltech.linguist stays out even when the name ends
+// in .ts.
+inline bool recent_mime_is_generic(const std::string &mime) {
+    return mime.empty() || mime == "application/octet-stream";
+}
+
+inline bool recent_extension_is_media(const std::string &uri) {
+    std::string name = uri;
+    const auto query = name.find_first_of("?#");
+    if (query != std::string::npos)
+        name.erase(query);
+    const auto slash = name.find_last_of('/');
+    if (slash != std::string::npos)
+        name.erase(0, slash + 1);
+    const auto dot = name.find_last_of('.');
+    if (dot == std::string::npos || dot + 1 >= name.size())
+        return false;
+    std::string ext = name.substr(dot + 1);
+    for (char &c : ext) {
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+    static const char *kExts[] = {"mp4", "m4v", "mkv",  "webm", "avi", "mov", "ogv", "ogg",
+                                  "mpg", "mpeg", "wmv", "flv",  "ts",  "m2ts", "3gp", "mp3",
+                                  "m4a", "aac", "flac", "wav",  "wma", "opus", "oga", "mka"};
+    for (const char *known : kExts) {
+        if (ext == known)
+            return true;
+    }
+    return false;
+}
+
+inline bool recent_bookmark_is_media(const std::string &mime, const std::string &uri) {
+    if (recent_mime_is_media(mime))
+        return true;
+    if (recent_mime_is_generic(mime))
+        return recent_extension_is_media(uri);
+    return false;
 }

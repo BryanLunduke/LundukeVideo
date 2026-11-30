@@ -3,7 +3,7 @@ Section: video
 Priority: optional
 Maintainer: LCOS <lcos@lunduke.com>
 Homepage: https://lunduke.com
-Standards-Version: 4.6.2
+Standards-Version: 4.7.2
 Rules-Requires-Root: no
 Build-Depends: debhelper-compat (= 13),
  meson,
@@ -13,8 +13,8 @@ Build-Depends: debhelper-compat (= 13),
  libmpv-dev,
  libepoxy-dev,
  libx11-dev,
- xvfb,
- xauth
+ xvfb <!nocheck>,
+ xauth <!nocheck>
 
 Package: lunduke-video
 Architecture: amd64

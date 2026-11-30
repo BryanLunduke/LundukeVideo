@@ -14,6 +14,8 @@
 
 #include <X11/Xutil.h>
 
+#include <glibmm/markup.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -96,10 +98,16 @@ MainWindow::MainWindow() : video_(player_) {
     state_conn_ = player_.signal_state().connect(sigc::mem_fun(*this, &MainWindow::on_player_state));
     frame_conn_ = player_.signal_frame().connect([this] {
         // Unmapped or unrealized draws are dropped, and mpv will not ask
-        // again until this one is acknowledged. realize/map and the watchdog
-        // queue another render for the request we skip here.
-        if (video_.get_realized() && video_.get_mapped() && !video_.has_error())
+        // again until this one is acknowledged. A one-shot retry covers that.
+        // While frames are drawn, no timer runs.
+        const bool drawable = video_.get_realized() && video_.get_mapped() && !video_.has_error();
+        if (drawable) {
+            if (render_watch_conn_.connected())
+                render_watch_conn_.disconnect();
             video_.queue_render();
+            return;
+        }
+        arm_render_recovery();
     });
 
     show_all();
@@ -140,6 +148,7 @@ MainWindow::~MainWindow() {
     frame_conn_.disconnect();
     hide_conn_.disconnect();
     render_watch_conn_.disconnect();
+    recent_changed_conn_.disconnect();
     // Members are still alive and the GLArea is still realized. mpv's render
     // context has to be freed with that GL context current.
     video_.release_gl();
@@ -222,16 +231,22 @@ void MainWindow::build_ui() {
     seek_.set_sensitive(false);
     seek_.set_tooltip_text("Seek");
     seek_.add_events(Gdk::BUTTON_PRESS_MASK | Gdk::BUTTON_RELEASE_MASK);
-    seek_.signal_button_press_event().connect([this](GdkEventButton *event) {
-        if (event && event->button == GDK_BUTTON_PRIMARY)
-            seek_held_ = true;
-        return false;
-    });
-    seek_.signal_button_release_event().connect([this](GdkEventButton *event) {
-        if (event && event->button == GDK_BUTTON_PRIMARY)
-            end_seek_drag();
-        return false;
-    });
+    // GtkRange's own press handler consumes the event, so a handler connected
+    // after it never runs and the drag stays on exact seeks. Run first.
+    seek_.signal_button_press_event().connect(
+        [this](GdkEventButton *event) {
+            if (event && event->button == GDK_BUTTON_PRIMARY)
+                seek_held_ = true;
+            return false;
+        },
+        false);
+    seek_.signal_button_release_event().connect(
+        [this](GdkEventButton *event) {
+            if (event && event->button == GDK_BUTTON_PRIMARY)
+                end_seek_drag();
+            return false;
+        },
+        false);
     seek_.signal_grab_broken_event().connect([this](GdkEventGrabBroken *) {
         end_seek_drag();
         return false;
@@ -242,6 +257,16 @@ void MainWindow::build_ui() {
         // Keyframes while the thumb is held. Anything else (release is separate,
         // and a scroll that is not a drag) uses an exact seek.
         player_.seek_absolute(seek_.get_value(), seek_held_);
+        // Playback updates the label about once a second. The thumb still
+        // follows the pointer, and the clock follows the thumb.
+        if (seek_held_) {
+            const std::string text =
+                format_time(seek_.get_value()) + " / " + format_time(player_.duration());
+            if (text != time_overlay_text_) {
+                time_overlay_text_ = text;
+                time_label_.set_text(time_overlay_text_);
+            }
+        }
     });
 
     time_label_.set_text("0:00 / 0:00");
@@ -360,8 +385,9 @@ void MainWindow::build_menu() {
         menu_open_ = false;
         schedule_hide();
     });
-
-    rebuild_dynamic_menus();
+    // The recent list is built the first time the submenu opens, then kept
+    // until the recent manager reports a change.
+    recent_item_.signal_select().connect(sigc::mem_fun(*this, &MainWindow::ensure_recent_menu));
 }
 
 void MainWindow::load_css() {
@@ -421,11 +447,6 @@ void MainWindow::enable_drop(Gtk::Widget &widget) {
 }
 
 namespace {
-
-bool recent_mime_is_media(const std::string &mime) {
-    return (mime.size() >= 6 && mime.compare(0, 6, "video/") == 0) ||
-           (mime.size() >= 6 && mime.compare(0, 6, "audio/") == 0);
-}
 
 // GTK builds a 10x10 group-leader window during init, before the program
 // class can be forced to lowercase. Point every one of our top-level windows
@@ -513,10 +534,35 @@ void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::
 void MainWindow::on_player_state() {
     const bool had = have_file_;
     const bool was_paused = was_paused_;
-    have_file_ = player_.has_file();
+    const PlaybackSurface surface = playback_surface(player_.opening(), player_.has_file());
+    // Opening wins over a file that is still on screen, so a slow URL replaces
+    // the old title and the frozen frame instead of sitting at 0:00.
+    have_file_ = surface == PlaybackSurface::Playing;
     was_paused_ = player_.paused();
 
-    if (have_file_) {
+    if (surface == PlaybackSurface::Opening) {
+        empty_events_.show();
+        audio_events_.hide();
+        std::string path = player_.requested_path();
+        if (path.empty())
+            path = opened_path_;
+        const bool remote = looks_like_uri(path);
+        const auto base = path.empty() ? std::string("…") : media_display_name(path, remote);
+        show_opening(base);
+        if (base != shown_base_) {
+            shown_base_ = base;
+            set_title(base + " — Lunduke Video");
+            chip_label_.set_text(base);
+            audio_title_.set_text(base);
+        }
+        set_chrome_visible(false);
+        if (hide_conn_.connected())
+            hide_conn_.disconnect();
+    } else if (have_file_) {
+        // The opening label must be painted again on the next open. Leaving
+        // the flag set made a later open look unchanged.
+        empty_is_opening_ = false;
+        opening_label_.clear();
         empty_events_.hide();
         std::string path = player_.media_path();
         if (path.empty())
@@ -564,6 +610,7 @@ void MainWindow::on_player_state() {
     } else {
         empty_events_.show();
         audio_events_.hide();
+        show_empty_screen();
         set_title("Lunduke Video");
         shown_base_.clear();
         set_chrome_visible(false);
@@ -580,7 +627,6 @@ void MainWindow::on_player_state() {
     }
 
     update_transport();
-    ensure_render_watchdog();
     sync_playlist_actions();
     apply_subtitle_margin();
 
@@ -605,20 +651,37 @@ void MainWindow::sync_fullscreen_item() {
     fullscreen_item_.set_use_underline(true);
 }
 
-void MainWindow::ensure_render_watchdog() {
+void MainWindow::show_opening(const std::string &base) {
+    if (!opening_label_needs_update(empty_is_opening_, opening_label_, base))
+        return;
+    empty_is_opening_ = true;
+    opening_label_ = base;
+    empty_label_.set_markup("<span size='large'>" + Glib::Markup::escape_text("Opening " + base + "…") +
+                            "</span>");
+}
+
+void MainWindow::show_empty_screen() {
+    if (!empty_is_opening_ && opening_label_.empty() && empty_label_.get_text() == "Open a video")
+        return;
+    empty_is_opening_ = false;
+    opening_label_.clear();
+    empty_label_.set_markup("<span size='large'>Open a video</span>");
+}
+
+void MainWindow::arm_render_recovery() {
     if (render_watch_conn_.connected())
         return;
-    if (!render_watchdog_active(have_file_, player_.paused(), player_.video_blocked()))
+    const bool drawable = video_.get_realized() && video_.get_mapped() && !video_.has_error();
+    if (!render_recovery_needed(have_file_, player_.paused(), player_.video_blocked(), drawable))
         return;
     render_watch_conn_ = Glib::signal_timeout().connect(
         [this] {
-            if (!render_watchdog_active(have_file_, player_.paused(), player_.video_blocked()))
-                return false;
-            if (video_.get_realized() && video_.get_mapped() && !video_.has_error())
+            const bool can_draw = video_.get_realized() && video_.get_mapped() && !video_.has_error();
+            if (can_draw && have_file_ && !player_.paused() && !player_.video_blocked())
                 video_.queue_render();
-            return true;
+            return false;
         },
-        kRenderWatchdogMs);
+        kRenderRecoveryMs);
 }
 
 bool MainWindow::playback_target_focused() const {
@@ -651,7 +714,8 @@ void MainWindow::update_transport() {
 
     const double duration = player_.duration();
     const double position = std::clamp(player_.position(), 0.0, duration > 0 ? duration : 0.0);
-    const std::string time_text = format_time(position) + " / " + format_time(duration);
+    const double shown = seek_held_ ? seek_.get_value() : position;
+    const std::string time_text = format_time(shown) + " / " + format_time(duration);
     const bool time_changed = time_text != time_overlay_text_;
     if (time_changed)
         time_overlay_text_ = time_text;
@@ -855,7 +919,7 @@ void MainWindow::quit() {
 }
 
 void MainWindow::show_context_menu(const GdkEvent *event) {
-    rebuild_dynamic_menus();
+    rebuild_track_menus();
     menu_.show_all();
     menu_open_ = true;
     menu_.popup_at_pointer(event);
@@ -867,17 +931,30 @@ void MainWindow::clear_menu(Gtk::Menu &menu) {
         menu.remove(*child);
 }
 
-void MainWindow::rebuild_dynamic_menus() {
-    rebuilding_menu_ = true;
+void MainWindow::watch_recent_manager() {
+    if (recent_watch_ready_ || !recent_files_store_writable())
+        return;
+    try {
+        recent_changed_conn_ = Gtk::RecentManager::get_default()->signal_changed().connect([this] {
+            recent_rows_valid_ = false;
+            recent_menu_filled_ = false;
+        });
+        recent_watch_ready_ = true;
+    } catch (const Glib::Error &) {
+    }
+}
 
-    clear_menu(recent_menu_);
-    std::vector<Glib::RefPtr<Gtk::RecentInfo>> recent;
+void MainWindow::load_recent_rows() {
+    recent_rows_.clear();
     // get_default() creates the recent-files directory and CRITICALS when it cannot.
-    if (recent_files_store_writable()) {
-        try {
-            recent = Gtk::RecentManager::get_default()->get_items();
-        } catch (const Glib::Error &) {
-        }
+    if (!recent_files_store_writable()) {
+        recent_rows_valid_ = true;
+        return;
+    }
+    std::vector<Glib::RefPtr<Gtk::RecentInfo>> recent;
+    try {
+        recent = Gtk::RecentManager::get_default()->get_items();
+    } catch (const Glib::Error &) {
     }
     std::sort(recent.begin(), recent.end(), [](const auto &a, const auto &b) {
         return a->get_modified() > b->get_modified();
@@ -886,14 +963,30 @@ void MainWindow::rebuild_dynamic_menus() {
     for (const auto &info : recent) {
         if (shown >= 10)
             break;
-        if (!info->exists())
+        // A known type decides. The extension is used only when the bookmark
+        // has no type or application/octet-stream. exists() stats the file,
+        // so non-media entries are skipped before that.
+        const bool media = recent_bookmark_is_media(info->get_mime_type(), info->get_uri());
+        if (!media || !info->exists())
             continue;
-        const auto mime = info->get_mime_type();
-        if (!recent_mime_is_media(mime))
-            continue;
-        const auto uri = info->get_uri();
+        recent_rows_.push_back(RecentRow{info->get_uri(), info->get_display_name()});
+        ++shown;
+    }
+    recent_rows_valid_ = true;
+}
+
+void MainWindow::fill_recent_menu() {
+    clear_menu(recent_menu_);
+    if (recent_rows_.empty()) {
+        auto *none = Gtk::manage(new Gtk::MenuItem("No recent files"));
+        none->set_sensitive(false);
+        recent_menu_.append(*none);
+        return;
+    }
+    for (const RecentRow &row : recent_rows_) {
+        const std::string uri = row.uri;
         auto *item = Gtk::manage(new Gtk::MenuItem());
-        auto *label = Gtk::manage(new Gtk::Label(info->get_display_name()));
+        auto *label = Gtk::manage(new Gtk::Label(row.label));
         label->set_halign(Gtk::ALIGN_START);
         label->set_xalign(0.f);
         label->set_ellipsize(Pango::ELLIPSIZE_MIDDLE);
@@ -911,13 +1004,22 @@ void MainWindow::rebuild_dynamic_menus() {
             }
         });
         recent_menu_.append(*item);
-        ++shown;
     }
-    if (shown == 0) {
-        auto *none = Gtk::manage(new Gtk::MenuItem("No recent files"));
-        none->set_sensitive(false);
-        recent_menu_.append(*none);
-    }
+}
+
+void MainWindow::ensure_recent_menu() {
+    watch_recent_manager();
+    if (recent_rows_valid_ && recent_menu_filled_)
+        return;
+    if (!recent_rows_valid_)
+        load_recent_rows();
+    fill_recent_menu();
+    recent_menu_.show_all();
+    recent_menu_filled_ = true;
+}
+
+void MainWindow::rebuild_track_menus() {
+    rebuilding_menu_ = true;
 
     auto fill_tracks = [this](Gtk::Menu &menu, const std::vector<Player::Track> &tracks, bool subtitles) {
         clear_menu(menu);
@@ -933,25 +1035,28 @@ void MainWindow::rebuild_dynamic_menus() {
             for (const auto &track : tracks)
                 any = any || track.selected;
             auto *off = Gtk::manage(new Gtk::RadioMenuItem(group, "None"));
-            off->set_active(!any);
-            off->signal_activate().connect([this] {
-                if (!rebuilding_menu_)
-                    player_.set_subtitle_track(0);
+            // Toggled fires for the item that is turning off as well as the
+            // one that is turning on. Only the active item changes the track.
+            off->signal_toggled().connect([this, off] {
+                if (rebuilding_menu_ || !off->get_active())
+                    return;
+                player_.set_subtitle_track(0);
             });
+            off->set_active(!any);
             menu.append(*off);
         }
         for (const auto &track : tracks) {
             auto *item = Gtk::manage(new Gtk::RadioMenuItem(group, track.describe()));
-            item->set_active(track.selected);
             const int id = track.id;
-            item->signal_activate().connect([this, id, subtitles] {
-                if (rebuilding_menu_)
+            item->signal_toggled().connect([this, item, id, subtitles] {
+                if (rebuilding_menu_ || !item->get_active())
                     return;
                 if (subtitles)
                     player_.set_subtitle_track(id);
                 else
                     player_.set_audio_track(id);
             });
+            item->set_active(track.selected);
             menu.append(*item);
         }
     };
@@ -997,31 +1102,45 @@ void MainWindow::remember_recent(const std::string &path) {
     // Only a real local path. Called after mpv reports the file loaded.
     // Skip the recent manager entirely when its directory cannot be written.
     // Opening it is what prints the Gtk-CRITICAL about the recent-files dir.
-    if (path.empty() || path == last_recent_path_ || looks_like_uri(path))
+    // The type check is asynchronous so a slow mount cannot stall the UI.
+    if (path.empty() || path == last_recent_path_ || path == recent_query_path_ || looks_like_uri(path))
         return;
     if (!recent_files_store_writable())
         return;
-    if (!Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR))
-        return;
-    try {
-        const auto uri = Glib::filename_to_uri(path);
-        Gtk::RecentManager::Data data;
-        data.app_name = "lunduke-video";
-        data.app_exec = "lunduke-video %u";
-        data.is_private = false;
-        try {
-            auto info = Gio::File::create_for_path(path)->query_info(G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
-                                                                     Gio::FILE_QUERY_INFO_NONE);
-            data.mime_type = info->get_content_type();
-        } catch (const Glib::Error &) {
-        }
-        if (data.mime_type.empty())
-            Gtk::RecentManager::get_default()->add_item(uri);
-        else
-            Gtk::RecentManager::get_default()->add_item(uri, data);
-        last_recent_path_ = path;
-    } catch (const Glib::Error &) {
-    }
+    recent_query_path_ = path;
+    auto file = Gio::File::create_for_path(path);
+    auto alive = alive_;
+    file->query_info_async(
+        [this, alive, path, file](Glib::RefPtr<Gio::AsyncResult> &result) {
+            if (!alive || !*alive)
+                return;
+            if (recent_query_path_ == path)
+                recent_query_path_.clear();
+            try {
+                auto info = file->query_info_finish(result);
+                if (!info || info->get_file_type() != Gio::FILE_TYPE_REGULAR)
+                    return;
+                if (path == last_recent_path_)
+                    return;
+                const auto uri = Glib::filename_to_uri(path);
+                Gtk::RecentManager::Data data;
+                data.app_name = "lunduke-video";
+                data.app_exec = "lunduke-video %u";
+                data.is_private = false;
+                data.mime_type = info->get_content_type();
+                auto manager = Gtk::RecentManager::get_default();
+                if (data.mime_type.empty())
+                    manager->add_item(uri);
+                else
+                    manager->add_item(uri, data);
+                last_recent_path_ = path;
+                recent_rows_valid_ = false;
+                recent_menu_filled_ = false;
+            } catch (const Glib::Error &) {
+            }
+        },
+        std::string(G_FILE_ATTRIBUTE_STANDARD_TYPE) + "," + G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
+        Gio::FILE_QUERY_INFO_NONE);
 }
 
 void MainWindow::apply_subtitle_margin() {
@@ -1150,6 +1269,10 @@ bool MainWindow::on_key_press_event(GdkEventKey *event) {
 }
 
 bool MainWindow::on_window_state_event(GdkEventWindowState *event) {
+    if (event && (event->changed_mask & GDK_WINDOW_STATE_ICONIFIED)) {
+        const bool iconified = (event->new_window_state & GDK_WINDOW_STATE_ICONIFIED) != 0;
+        player_.set_video_suspended(iconified);
+    }
     if (event && (event->changed_mask & GDK_WINDOW_STATE_FULLSCREEN)) {
         fullscreen_ = (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
         fullscreen_image_.set_from_icon_name(fullscreen_ ? "view-restore-symbolic" : "view-fullscreen-symbolic",

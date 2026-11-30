@@ -15,10 +15,6 @@ struct LaunchRequest {
     std::vector<std::string> unknown;
 };
 
-inline bool is_http_url(const std::string &text) {
-    return text.compare(0, 7, "http://") == 0 || text.compare(0, 8, "https://") == 0;
-}
-
 // scheme:// including file, http, sftp, and smb.
 inline bool looks_like_uri(const std::string &text) {
     const auto scheme = text.find("://");
@@ -124,6 +120,14 @@ inline std::string launch_display_value(int argc, char **argv) {
     return {};
 }
 
+// --display has to start its own process. A second launch is otherwise handed
+// to the instance that is already open, and that instance keeps its display.
+inline bool launch_separate_instance(const std::string &display, const char *non_unique) {
+    if (!display.empty())
+        return true;
+    return non_unique != nullptr && non_unique[0] != '\0' && non_unique[0] != '0';
+}
+
 inline const char *launch_help_text() {
     return
         "Usage: lunduke-video [OPTION]... [FILE|URL]...\n"
@@ -134,12 +138,18 @@ inline const char *launch_help_text() {
         "FILE may be a path or a URI (file, http, https, sftp, smb).\n"
         "Reading from standard input (-) is not supported.\n"
         "An unknown option prints this help and exits.\n"
-        "--display DISPLAY selects the X display. Other GTK options are not applied.\n"
+        "--display DISPLAY selects the X display. When a window is already\n"
+        "open, --display starts a separate window on that display.\n"
+        "Other GTK options are not applied.\n"
         "\n"
         "Options:\n"
         "  -h, --help     Show this help and exit\n"
         "  --version      Show the version and exit\n"
         "  --display DISPLAY\n"
-        "                 X display to use\n"
-        "  --             Treat the remaining arguments as files\n";
+        "                 X display to use. Starts a separate window when one\n"
+        "                 is already open, so the display is the one requested.\n"
+        "  --             Treat the remaining arguments as files\n"
+        "\n"
+        "Mouse:\n"
+        "  Double-click the video for fullscreen. Right-click for the menu.\n";
 }

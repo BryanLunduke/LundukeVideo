@@ -4,6 +4,7 @@
 #include "../src/recent_store.hpp"
 #include "temp_dir.hpp"
 
+#include <giomm/init.h>
 #include <glib.h>
 
 #include <cerrno>
@@ -54,11 +55,53 @@ static void test_fallback_data_dir() {
     release_fallback_data_dir();
     expect(!g_file_test(keep.c_str(), G_FILE_TEST_EXISTS), "data directory removed on exit");
     unsetenv("XDG_DATA_HOME");
+
+    // Same read-only home. g_get_home_dir() is already cached from the check above.
+    chmod(home.path.c_str(), 0555);
+    const std::string loose = fallback_user_data_dir();
+    mkdir(loose.c_str(), 0777);
+    expect(prepare_user_data_dir(), "loose fallback is tightened");
+    expect(std::getenv("XDG_DATA_HOME") && loose == std::getenv("XDG_DATA_HOME"), "owned directory is kept");
+    expect(fallback_dir_is_safe(loose), "mode is 0700 after chmod");
+    release_fallback_data_dir();
+    unsetenv("XDG_DATA_HOME");
+
+    expect(symlink("/tmp", loose.c_str()) == 0, "plant a symlink");
+    expect(!fallback_dir_is_safe(loose), "a symlink is not a safe directory");
+    expect(prepare_user_data_dir(), "symlink fallback gets a new directory");
+    const char *replaced = std::getenv("XDG_DATA_HOME");
+    expect(replaced && loose != replaced, "the symlink was not used");
+    expect(replaced && fallback_dir_is_safe(replaced), "replacement is mode 0700 and owned by us");
+    release_fallback_data_dir();
+    unsetenv("XDG_DATA_HOME");
+
+    // The per-user path is still a symlink, so the private directory is used.
+    // TMPDIR must not move it out of /tmp, or exit cleanup will miss it.
+    TempDir other_tmp("/tmp/lunduke-video-tmpdir-XXXXXX");
+    expect(!other_tmp.path.empty(), "private tmpdir");
+    if (!other_tmp.path.empty()) {
+        setenv("TMPDIR", other_tmp.path.c_str(), 1);
+        expect(prepare_user_data_dir(), "fallback ignores TMPDIR");
+        const char *made = std::getenv("XDG_DATA_HOME");
+        const std::string made_path = made ? made : "";
+        const std::string prefix = "/tmp/lunduke-video-data-";
+        expect(!made_path.empty() && made_path.compare(0, prefix.size(), prefix) == 0,
+               "private directory is under /tmp");
+        expect(made_path.find(other_tmp.path) == std::string::npos, "private directory is not under TMPDIR");
+        expect(fallback_dir_is_safe(made_path), "TMPDIR fallback is mode 0700");
+        release_fallback_data_dir();
+        expect(!made_path.empty() && !g_file_test(made_path.c_str(), G_FILE_TEST_EXISTS),
+               "private directory removed on exit");
+        unsetenv("TMPDIR");
+        unsetenv("XDG_DATA_HOME");
+    }
+    unlink(loose.c_str());
     chmod(home.path.c_str(), 0755);
 }
 
 int main() {
     test_fallback_data_dir();
+    Gio::init();
 
     TempDir root("/tmp/lunduke-video-open-XXXXXX");
     const std::string dir = root.path;
@@ -91,6 +134,21 @@ int main() {
 
     const ResolvedMedia http = resolve_media("http://example.com/a.mp4", dir);
     expect(http.ok && http.target == "http://example.com/a.mp4", "http url");
+
+    const std::string colon_dir = dir + "/x:";
+    mkdir(colon_dir.c_str(), 0700);
+    const std::string colon_file = colon_dir + "/y.mp4";
+    {
+        std::ofstream out(colon_file, std::ios::binary);
+        out << "x";
+    }
+    const ResolvedMedia colon = resolve_media("x://y.mp4", dir);
+    expect(colon.ok && !colon.local_path.empty() && Glib::file_test(colon.target, Glib::FILE_TEST_IS_REGULAR),
+           "directory named x: is a file");
+    expect(colon.target.find("y.mp4") != std::string::npos, "colon path names y.mp4");
+    const ResolvedMedia colon_missing = resolve_media("x://missing.mp4", dir);
+    expect(colon_missing.ok && colon_missing.target == "x://missing.mp4" && colon_missing.local_path.empty(),
+           "a missing scheme-like name stays a uri");
 
     const std::vector<std::string> many = {file, "https://example.com/b.mkv", child};
     int ok_count = 0;

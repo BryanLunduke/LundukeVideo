@@ -50,5 +50,12 @@ int main(int argc, char **argv) {
     gdk_set_program_class("lunduke-video");
 
     auto app = App::create();
+    // Set before run() registers the application. --display, and the test
+    // env var, must not be forwarded to a window that is already open.
+    if (launch_separate_instance(display, std::getenv("LUNDUKE_VIDEO_NON_UNIQUE"))) {
+        app->set_flags(static_cast<Gio::ApplicationFlags>(Gio::APPLICATION_HANDLES_COMMAND_LINE |
+                                                          Gio::APPLICATION_HANDLES_OPEN |
+                                                          Gio::APPLICATION_NON_UNIQUE));
+    }
     return app->run(argc, argv);
 }
