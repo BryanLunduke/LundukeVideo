@@ -171,11 +171,12 @@ inline bool tighten_fallback_mode(const std::string &path) {
 }
 
 inline std::string make_private_fallback_dir() {
-    gchar *made = g_dir_make_tmp("lunduke-video-data-XXXXXX", nullptr);
-    if (!made)
+    // g_dir_make_tmp follows TMPDIR, and the exit cleanup only recognizes
+    // /tmp/lunduke-video-data-*. Always create the private directory there.
+    char tmpl[] = "/tmp/lunduke-video-data-XXXXXX";
+    if (!g_mkdtemp(tmpl))
         return {};
-    std::string path = made;
-    g_free(made);
+    const std::string path = tmpl;
     if (!fallback_dir_is_safe(path) && !tighten_fallback_mode(path))
         return {};
     return path;

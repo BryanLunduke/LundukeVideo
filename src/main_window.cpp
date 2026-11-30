@@ -231,16 +231,22 @@ void MainWindow::build_ui() {
     seek_.set_sensitive(false);
     seek_.set_tooltip_text("Seek");
     seek_.add_events(Gdk::BUTTON_PRESS_MASK | Gdk::BUTTON_RELEASE_MASK);
-    seek_.signal_button_press_event().connect([this](GdkEventButton *event) {
-        if (event && event->button == GDK_BUTTON_PRIMARY)
-            seek_held_ = true;
-        return false;
-    });
-    seek_.signal_button_release_event().connect([this](GdkEventButton *event) {
-        if (event && event->button == GDK_BUTTON_PRIMARY)
-            end_seek_drag();
-        return false;
-    });
+    // GtkRange's own press handler consumes the event, so a handler connected
+    // after it never runs and the drag stays on exact seeks. Run first.
+    seek_.signal_button_press_event().connect(
+        [this](GdkEventButton *event) {
+            if (event && event->button == GDK_BUTTON_PRIMARY)
+                seek_held_ = true;
+            return false;
+        },
+        false);
+    seek_.signal_button_release_event().connect(
+        [this](GdkEventButton *event) {
+            if (event && event->button == GDK_BUTTON_PRIMARY)
+                end_seek_drag();
+            return false;
+        },
+        false);
     seek_.signal_grab_broken_event().connect([this](GdkEventGrabBroken *) {
         end_seek_drag();
         return false;
@@ -442,37 +448,6 @@ void MainWindow::enable_drop(Gtk::Widget &widget) {
 
 namespace {
 
-bool recent_mime_is_media(const std::string &mime) {
-    return (mime.size() >= 6 && mime.compare(0, 6, "video/") == 0) ||
-           (mime.size() >= 6 && mime.compare(0, 6, "audio/") == 0);
-}
-
-bool recent_extension_is_media(const std::string &uri) {
-    std::string name = uri;
-    const auto query = name.find_first_of("?#");
-    if (query != std::string::npos)
-        name.erase(query);
-    const auto slash = name.find_last_of('/');
-    if (slash != std::string::npos)
-        name.erase(0, slash + 1);
-    const auto dot = name.find_last_of('.');
-    if (dot == std::string::npos || dot + 1 >= name.size())
-        return false;
-    std::string ext = name.substr(dot + 1);
-    for (char &c : ext) {
-        if (c >= 'A' && c <= 'Z')
-            c = static_cast<char>(c - 'A' + 'a');
-    }
-    static const char *kExts[] = {"mp4",  "m4v", "mkv", "webm", "avi", "mov", "ogv", "ogg",
-                                  "mpg",  "mpeg", "wmv", "flv",  "ts",  "m2ts", "3gp", "mp3",
-                                  "m4a",  "aac", "flac", "wav",  "wma", "opus", "oga", "mka"};
-    for (const char *known : kExts) {
-        if (ext == known)
-            return true;
-    }
-    return false;
-}
-
 // GTK builds a 10x10 group-leader window during init, before the program
 // class can be forced to lowercase. Point every one of our top-level windows
 // at lunduke-video so StartupWMClass matches.
@@ -559,10 +534,31 @@ void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::
 void MainWindow::on_player_state() {
     const bool had = have_file_;
     const bool was_paused = was_paused_;
-    have_file_ = player_.has_file();
+    const PlaybackSurface surface = playback_surface(player_.opening(), player_.has_file());
+    // Opening wins over a file that is still on screen, so a slow URL replaces
+    // the old title and the frozen frame instead of sitting at 0:00.
+    have_file_ = surface == PlaybackSurface::Playing;
     was_paused_ = player_.paused();
 
-    if (have_file_) {
+    if (surface == PlaybackSurface::Opening) {
+        empty_events_.show();
+        audio_events_.hide();
+        std::string path = player_.requested_path();
+        if (path.empty())
+            path = opened_path_;
+        const bool remote = looks_like_uri(path);
+        const auto base = path.empty() ? std::string("…") : media_display_name(path, remote);
+        show_opening(base);
+        if (base != shown_base_) {
+            shown_base_ = base;
+            set_title(base + " — Lunduke Video");
+            chip_label_.set_text(base);
+            audio_title_.set_text(base);
+        }
+        set_chrome_visible(false);
+        if (hide_conn_.connected())
+            hide_conn_.disconnect();
+    } else if (have_file_) {
         empty_events_.hide();
         std::string path = player_.media_path();
         if (path.empty())
@@ -607,24 +603,6 @@ void MainWindow::on_player_state() {
             set_chrome_visible(true);
             schedule_hide();
         }
-    } else if (player_.opening()) {
-        empty_events_.show();
-        audio_events_.hide();
-        std::string path = player_.requested_path();
-        if (path.empty())
-            path = opened_path_;
-        const bool remote = looks_like_uri(path);
-        const auto base = path.empty() ? std::string("…") : media_display_name(path, remote);
-        show_opening(base);
-        if (base != shown_base_) {
-            shown_base_ = base;
-            set_title(base + " — Lunduke Video");
-            chip_label_.set_text(base);
-            audio_title_.set_text(base);
-        }
-        set_chrome_visible(false);
-        if (hide_conn_.connected())
-            hide_conn_.disconnect();
     } else {
         empty_events_.show();
         audio_events_.hide();
@@ -979,9 +957,10 @@ void MainWindow::load_recent_rows() {
     for (const auto &info : recent) {
         if (shown >= 10)
             break;
-        // MIME and extension come from the bookmark. exists() stats the file,
+        // A known type decides. The extension is used only when the bookmark
+        // has no type or application/octet-stream. exists() stats the file,
         // so non-media entries are skipped before that.
-        const bool media = recent_mime_is_media(info->get_mime_type()) || recent_extension_is_media(info->get_uri());
+        const bool media = recent_bookmark_is_media(info->get_mime_type(), info->get_uri());
         if (!media || !info->exists())
             continue;
         recent_rows_.push_back(RecentRow{info->get_uri(), info->get_display_name()});

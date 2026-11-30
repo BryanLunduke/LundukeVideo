@@ -385,3 +385,68 @@ inline bool take_overlay_label_update(bool overlay_visible, bool &dirty, bool te
     dirty = false;
     return true;
 }
+
+// A minimized window is not drawn. Hide video only when an audio track is
+// selected. vid=no on a video-only file selects no streams, so mpv rejects
+// that file and a playlist skips it.
+inline bool suspend_video_decode(bool minimized, bool audio_selected) {
+    return minimized && audio_selected;
+}
+
+enum class PlaybackSurface { Opening, Playing, Empty };
+
+// A load that has not finished replaces the previous file on screen. The
+// opening state wins even when the old file is still loaded.
+inline PlaybackSurface playback_surface(bool load_in_flight, bool has_file) {
+    if (load_in_flight)
+        return PlaybackSurface::Opening;
+    if (has_file)
+        return PlaybackSurface::Playing;
+    return PlaybackSurface::Empty;
+}
+
+inline bool recent_mime_is_media(const std::string &mime) {
+    return (mime.size() >= 6 && mime.compare(0, 6, "video/") == 0) ||
+           (mime.size() >= 6 && mime.compare(0, 6, "audio/") == 0);
+}
+
+// Extension is a fallback for bookmarks with no real type. A known non-media
+// type such as text/vnd.trolltech.linguist stays out even when the name ends
+// in .ts.
+inline bool recent_mime_is_generic(const std::string &mime) {
+    return mime.empty() || mime == "application/octet-stream";
+}
+
+inline bool recent_extension_is_media(const std::string &uri) {
+    std::string name = uri;
+    const auto query = name.find_first_of("?#");
+    if (query != std::string::npos)
+        name.erase(query);
+    const auto slash = name.find_last_of('/');
+    if (slash != std::string::npos)
+        name.erase(0, slash + 1);
+    const auto dot = name.find_last_of('.');
+    if (dot == std::string::npos || dot + 1 >= name.size())
+        return false;
+    std::string ext = name.substr(dot + 1);
+    for (char &c : ext) {
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+    static const char *kExts[] = {"mp4", "m4v", "mkv",  "webm", "avi", "mov", "ogv", "ogg",
+                                  "mpg", "mpeg", "wmv", "flv",  "ts",  "m2ts", "3gp", "mp3",
+                                  "m4a", "aac", "flac", "wav",  "wma", "opus", "oga", "mka"};
+    for (const char *known : kExts) {
+        if (ext == known)
+            return true;
+    }
+    return false;
+}
+
+inline bool recent_bookmark_is_media(const std::string &mime, const std::string &uri) {
+    if (recent_mime_is_media(mime))
+        return true;
+    if (recent_mime_is_generic(mime))
+        return recent_extension_is_media(uri);
+    return false;
+}

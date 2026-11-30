@@ -1,3 +1,21 @@
+lunduke-video (1.1.0-6) unstable; urgency=medium
+
+  * N1, N2: Hide video while minimized only when an audio track is selected.
+    Restore vid=auto before the next file starts loading, including at
+    end-of-file when another playlist entry follows.
+  * N3: A Recent bookmark is media when its MIME type is audio or video.
+    The file extension is used only when the type is missing or
+    application/octet-stream.
+  * N4: Opening a file replaces one that is already playing. The window
+    shows Opening and the new title instead of the old frame at 0:00.
+  * N5: The seek bar sees the pointer press before GtkRange consumes it, so
+    a drag uses keyframe seeks and the release uses one exact seek. The
+    time label follows the thumb.
+  * N6: The private fallback directory is always created in /tmp, including
+    when TMPDIR is set, and it is removed on exit.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 19:20:00 +0000
+
 lunduke-video (1.1.0-5) unstable; urgency=medium
 
   * R3-M1: Property sets and commands from the GTK thread are asynchronous,

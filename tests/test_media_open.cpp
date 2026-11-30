@@ -74,6 +74,27 @@ static void test_fallback_data_dir() {
     expect(replaced && fallback_dir_is_safe(replaced), "replacement is mode 0700 and owned by us");
     release_fallback_data_dir();
     unsetenv("XDG_DATA_HOME");
+
+    // The per-user path is still a symlink, so the private directory is used.
+    // TMPDIR must not move it out of /tmp, or exit cleanup will miss it.
+    TempDir other_tmp("/tmp/lunduke-video-tmpdir-XXXXXX");
+    expect(!other_tmp.path.empty(), "private tmpdir");
+    if (!other_tmp.path.empty()) {
+        setenv("TMPDIR", other_tmp.path.c_str(), 1);
+        expect(prepare_user_data_dir(), "fallback ignores TMPDIR");
+        const char *made = std::getenv("XDG_DATA_HOME");
+        const std::string made_path = made ? made : "";
+        const std::string prefix = "/tmp/lunduke-video-data-";
+        expect(!made_path.empty() && made_path.compare(0, prefix.size(), prefix) == 0,
+               "private directory is under /tmp");
+        expect(made_path.find(other_tmp.path) == std::string::npos, "private directory is not under TMPDIR");
+        expect(fallback_dir_is_safe(made_path), "TMPDIR fallback is mode 0700");
+        release_fallback_data_dir();
+        expect(!made_path.empty() && !g_file_test(made_path.c_str(), G_FILE_TEST_EXISTS),
+               "private directory removed on exit");
+        unsetenv("TMPDIR");
+        unsetenv("XDG_DATA_HOME");
+    }
     unlink(loose.c_str());
     chmod(home.path.c_str(), 0755);
 }

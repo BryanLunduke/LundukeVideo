@@ -112,6 +112,20 @@ static void test_watchdog_and_chrome() {
     expect(!use_software_scalers("AMD Radeon RX 6800 (radeonsi, navi21, LLVM 15.0.7)"),
            "hardware keeps the normal scalers");
     expect(std::strcmp(kDecoderThreads, "4") == 0, "decoder thread cap");
+    expect(suspend_video_decode(true, true), "minimize hides video when audio is selected");
+    expect(!suspend_video_decode(true, false), "a video-only file keeps decoding while minimized");
+    expect(!suspend_video_decode(false, true), "a visible window keeps video");
+    expect(playback_surface(true, true) == PlaybackSurface::Opening, "a new open replaces the current file");
+    expect(playback_surface(true, false) == PlaybackSurface::Opening, "opening from an empty window");
+    expect(playback_surface(false, true) == PlaybackSurface::Playing, "a loaded file is shown");
+    expect(playback_surface(false, false) == PlaybackSurface::Empty, "nothing open");
+    expect(recent_bookmark_is_media("video/mp4", "clip.mp4"), "video mime");
+    expect(recent_bookmark_is_media("audio/mpeg", "tone.mp3"), "audio mime");
+    expect(recent_bookmark_is_media("", "clip.mp4"), "missing mime uses the extension");
+    expect(recent_bookmark_is_media("application/octet-stream", "movie.mkv"), "generic mime uses the extension");
+    expect(!recent_bookmark_is_media("text/vnd.trolltech.linguist", "app.ts"), "a known text type is not media");
+    expect(!recent_bookmark_is_media("text/plain", "notes.txt"), "plain text is not media");
+    expect(recent_bookmark_is_media("application/octet-stream", "clip.ts"), "generic .ts can be a media file");
 
     TransportChrome state;
     TransportChromeUpdate update = plan_transport_chrome(state, true, false);

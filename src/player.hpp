@@ -133,6 +133,12 @@ private:
     void restore_external_subtitles();
     bool can_control() const;
     void playlist_step(bool next);
+    // vid=no persists into the next file. Drop it before that file loads, and
+    // put it back only when the new file has a selected audio track.
+    void begin_file_transition();
+    void release_hidden_video();
+    void apply_video_suspend();
+    bool audio_selected_now() const;
 
     // Queued core calls. The GTK thread is the render thread, so a blocking
     // get, set, or command can deadlock libmpv during a VO reconfig.
@@ -174,6 +180,11 @@ private:
     bool muted_ = false;
     bool video_blocked_ = false;
     bool video_suspended_ = false;
+    // True while vid=no is the value we last sent.
+    bool video_hidden_ = false;
+    // False from START_FILE until the new file's track-list arrives. The
+    // previous file's audio selection must not hide video on the next file.
+    bool audio_selection_known_ = false;
     bool shutdown_seen_ = false;
     bool have_position_ = false;
     // FILE_LOADED asked for pause. Ignore a stale pause=no that arrives after.

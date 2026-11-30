@@ -524,6 +524,8 @@ bool Player::load_file(const std::string &path) {
     has_video_ = true;
     position_ = 0;
     have_position_ = false;
+    // vid=no would ride into this file. A video-only file then has no stream.
+    begin_file_transition();
     // 0.38+: {"loadfile", path, "replace", "-1", "pause=no"}. The index has
     // to be there or libmpv parses "pause=no" as the index and opens nothing.
     const int err = queue_loadfile(path, "replace", "pause=no", AsyncReply::Kind::Loadfile);
@@ -531,6 +533,9 @@ bool Player::load_file(const std::string &path) {
         load_pause_.failed();
         requested_path_.clear();
         queued_paths_.clear();
+        // The file that was already open is still current.
+        audio_selection_known_ = true;
+        apply_video_suspend();
         note_error(could_not_play(path, "command failed"));
         return false;
     }
@@ -570,12 +575,16 @@ void Player::load_subtitle(const std::string &path) {
 void Player::playlist_step(bool next) {
     if (!can_control() || playlist_count_ < 2 || video_blocked_)
         return;
+    begin_file_transition();
     const char *cmd[] = {next ? "playlist-next" : "playlist-prev", "weak", nullptr};
     AsyncReply reply;
     reply.kind = AsyncReply::Kind::Log;
     reply.what = next ? "playlist-next" : "playlist-prev";
-    if (command_async(cmd, std::move(reply)) == 0)
+    if (command_async(cmd, std::move(reply)) == 0) {
+        audio_selection_known_ = true;
+        apply_video_suspend();
         return;
+    }
     sync_pause_property();
 }
 
@@ -605,6 +614,7 @@ void Player::restore_external_subtitles() {
 void Player::replay_current_item() {
     if (!can_control())
         return;
+    begin_file_transition();
     // Same item, not playlist index 0. Put the external subtitles back once
     // the reloaded file reports FILE_LOADED.
     restore_subs_ = cached_external_subs_;
@@ -618,8 +628,11 @@ void Player::replay_current_item() {
     AsyncReply reply;
     reply.kind = AsyncReply::Kind::Log;
     reply.what = "playlist-play-index";
-    if (command_async(replay, std::move(reply)) == 0)
+    if (command_async(replay, std::move(reply)) == 0) {
         restore_subs_.clear();
+        audio_selection_known_ = true;
+        apply_video_suspend();
+    }
 }
 
 void Player::restart_from_start() {
@@ -767,13 +780,46 @@ void Player::set_subtitle_margin(int scaled_px) {
         lv_log("sub-margin-y=%d\n", scaled_px);
 }
 
+bool Player::audio_selected_now() const {
+    if (!audio_selection_known_)
+        return false;
+    for (const Track &track : audio_) {
+        if (track.selected)
+            return true;
+    }
+    return false;
+}
+
+void Player::release_hidden_video() {
+    if (!video_hidden_)
+        return;
+    video_hidden_ = false;
+    if (can_control() && !video_blocked_)
+        set_string_async("vid", "auto");
+}
+
+void Player::apply_video_suspend() {
+    if (!can_control() || video_blocked_)
+        return;
+    const bool hide = suspend_video_decode(video_suspended_, audio_selected_now());
+    if (hide == video_hidden_)
+        return;
+    video_hidden_ = hide;
+    set_string_async("vid", hide ? "no" : "auto");
+}
+
+void Player::begin_file_transition() {
+    // The track list still describes the previous file until the new one
+    // reports its own. vid=no must not be in force while the new file loads.
+    audio_selection_known_ = false;
+    release_hidden_video();
+}
+
 void Player::set_video_suspended(bool suspended) {
     if (suspended == video_suspended_)
         return;
     video_suspended_ = suspended;
-    if (!can_control() || video_blocked_)
-        return;
-    set_string_async("vid", suspended ? "no" : "auto");
+    apply_video_suspend();
 }
 
 std::string Player::take_error() {
@@ -856,6 +902,8 @@ bool Player::handle_event(void *raw) {
                 audio_.clear();
                 subs_.clear();
                 cached_external_subs_.clear();
+                audio_selection_known_ = false;
+                release_hidden_video();
             }
             return true;
         }
@@ -886,6 +934,10 @@ bool Player::handle_event(void *raw) {
             }
         } else if (name == "eof-reached" && prop->format == MPV_FORMAT_FLAG && prop->data) {
             eof_ = *static_cast<int *>(prop->data) != 0;
+            // The next playlist entry is about to load. vid=no must be gone
+            // before that file selects streams. The last entry stays hidden.
+            if (eof_ && video_hidden_ && playlist_pos_ >= 0 && (playlist_pos_ + 1) < playlist_count_)
+                begin_file_transition();
         } else if (name == "media-title" && prop->format == MPV_FORMAT_STRING && prop->data) {
             const char *text = *static_cast<char **>(prop->data);
             media_title_ = text ? text : "";
@@ -924,17 +976,19 @@ bool Player::handle_event(void *raw) {
             paused_ = true;
             pause_hold_ = true;
         }
-        if (video_suspended_ && can_control())
-            set_string_async("vid", "no");
+        if (audio_selection_known_)
+            apply_video_suspend();
         restore_external_subtitles();
         return true;
     case MPV_EVENT_START_FILE: {
+        begin_file_transition();
         auto *start = static_cast<mpv_event_start_file *>(ev->data);
         if (start)
             remember_start(start->playlist_entry_id);
         return true;
     }
     case MPV_EVENT_END_FILE: {
+        begin_file_transition();
         auto *end = static_cast<mpv_event_end_file *>(ev->data);
         if (end && end->reason == MPV_END_FILE_REASON_ERROR) {
             has_file_ = false;
@@ -1076,6 +1130,9 @@ void Player::apply_track_list(const void *raw) {
     }
     // An empty list is "not ready yet", not an audio file. Audio-only files
     // still have an audio track, so a non-empty list with no video is the signal.
-    if (node.u.list->num > 0)
+    if (node.u.list->num > 0) {
         has_video_ = any_video;
+        audio_selection_known_ = true;
+        apply_video_suspend();
+    }
 }
