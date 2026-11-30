@@ -11,7 +11,8 @@
   <description>
     <p>
       Lunduke Video plays video and audio files with GTK 3 and libmpv. It is a light
-      player for the XLibre desktop on LCOS.
+      player for the XLibre desktop on LCOS. Optional CRT effects change the picture
+      only: a black and white tube, a color tube, or a color tube with a VHS look.
     </p>
   </description>
   <url type="homepage">https://github.com/BryanLunduke/LundukeVideo</url>

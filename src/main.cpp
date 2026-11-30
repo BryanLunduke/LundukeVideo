@@ -8,6 +8,8 @@
 
 #include <clocale>
 #include <cstdio>
+#include <cstdlib>
+#include <vector>
 
 #ifndef LUNDUKE_VIDEO_VERSION
 #define LUNDUKE_VIDEO_VERSION "1.1.0"
@@ -27,6 +29,10 @@ int main(int argc, char **argv) {
     if (request.version) {
         std::printf("lunduke-video %s\n", LUNDUKE_VIDEO_VERSION);
         return 0;
+    }
+    if (!request.error.empty()) {
+        std::fprintf(stderr, "lunduke-video: %s\n\n%s", request.error.c_str(), launch_help_text());
+        return 1;
     }
     if (!request.unknown.empty()) {
         std::fprintf(stderr, "lunduke-video: unknown option %s\n\n%s", request.unknown.front().c_str(),
@@ -50,12 +56,27 @@ int main(int argc, char **argv) {
     gdk_set_program_class("lunduke-video");
 
     auto app = App::create();
+    if (request.has_effect) {
+        setenv("LUNDUKE_VIDEO_EFFECT", request.effect.c_str(), 1);
+        app->set_startup_effect(request.effect);
+    } else {
+        unsetenv("LUNDUKE_VIDEO_EFFECT");
+    }
     // Set before run() registers the application. --display, and the test
     // env var, must not be forwarded to a window that is already open.
     if (launch_separate_instance(display, std::getenv("LUNDUKE_VIDEO_NON_UNIQUE"))) {
         app->set_flags(static_cast<Gio::ApplicationFlags>(Gio::APPLICATION_HANDLES_COMMAND_LINE |
                                                           Gio::APPLICATION_HANDLES_OPEN |
-                                                          Gio::APPLICATION_NON_UNIQUE));
+                                                          Gio::APPLICATION_NON_UNIQUE |
+                                                          Gio::APPLICATION_SEND_ENVIRONMENT));
     }
-    return app->run(argc, argv);
+    // --effect is carried in the environment. Leaving it in argv makes
+    // GApplication reject the launch.
+    const std::vector<std::string> kept = launch_args_without_effect(argc, argv);
+    std::vector<char *> filtered;
+    filtered.reserve(kept.size() + 1);
+    for (const std::string &arg : kept)
+        filtered.push_back(const_cast<char *>(arg.c_str()));
+    filtered.push_back(nullptr);
+    return app->run(static_cast<int>(kept.size()), filtered.data());
 }

@@ -4,6 +4,7 @@
 
 #include "debug.hpp"
 #include "playback_policy.hpp"
+#include "video_effect.hpp"
 
 #include <epoxy/gl.h>
 #include <epoxy/glx.h>
@@ -173,10 +174,12 @@ void Player::create_core() {
         return;
     }
 
+    // Error lines are delivered even on a normal run so a shader that fails
+    // to compile can be reported. Debug still asks for the verbose stream.
     if (lunduke_video_debug())
         log_mpv(mpv_request_log_messages(mpv, "v"), "log messages");
     else
-        log_mpv(mpv_request_log_messages(mpv, "no"), "log messages");
+        log_mpv(mpv_request_log_messages(mpv, "error"), "log messages");
 
     char *version = nullptr;
     if (mpv_get_property(mpv, "mpv-version", MPV_FORMAT_STRING, &version) >= 0 && version) {
@@ -215,7 +218,7 @@ void Player::destroy_mpv() {
     mpv_terminate_destroy(mpv);
 }
 
-bool Player::init_gl(void *x11_display) {
+bool Player::init_gl(void *x11_display, int pixel_scale) {
     if (render_)
         return true;
     if (!can_control())
@@ -224,6 +227,11 @@ bool Player::init_gl(void *x11_display) {
         block_video("X11 display is not available");
         return false;
     }
+    if (pixel_scale < 1)
+        pixel_scale = 1;
+    // The window fills pending_shaders_ for this scale. That has to happen
+    // before the workaround, which reads shaders_wanted_.
+    signal_before_gl_.emit(pixel_scale);
 
     mpv_opengl_init_params gl_init{};
     gl_init.get_proc_address = &Player::gl_proc;
@@ -237,9 +245,12 @@ bool Player::init_gl(void *x11_display) {
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
 
-    // Dumb mode has to be chosen before the renderer is created. The widget's
-    // GL context is current here, so the renderer string is the one we draw with.
+    // The initial dumb-mode value is chosen before the renderer exists. Later
+    // changes use the property on this live context and do not rebuild it.
+    // The widget's GL context is current here, so the renderer string is the
+    // one we draw with.
     apply_software_gl_workaround();
+    const bool shaders_set = assign_shaders_sync();
 
     mpv_render_context *ctx = nullptr;
     const int err = mpv_render_context_create(&ctx, static_cast<mpv_handle *>(mpv_), params);
@@ -253,7 +264,41 @@ bool Player::init_gl(void *x11_display) {
     }
     render_ = ctx;
     mpv_render_context_set_update_callback(ctx, &Player::update_thunk, this);
+    // The list is a VO property. If it was not accepted before the context
+    // existed, queue it now. The reply draws the paused frame once.
+    if (!shaders_set && shaders_wanted_)
+        push_shaders();
     return true;
+}
+
+void Player::apply_software_gl_cheap(bool async_set, bool include_fbo) {
+    if (!can_control())
+        return;
+    for (const MpOption &option : kSoftwareGlCheap) {
+        const bool fbo = std::strcmp(option.name, "fbo-format") == 0;
+        if (fbo && !include_fbo)
+            continue;
+        if (async_set) {
+            set_string_async(option.name, option.value);
+        } else {
+            auto *mpv = static_cast<mpv_handle *>(mpv_);
+            const int err = mpv_set_property_string(mpv, option.name, option.value);
+            if (err < 0)
+                lv_log("lunduke-video: %s=%s failed: %s\n", option.name, option.value, mpv_error_string(err));
+        }
+        if (fbo)
+            fbo_rgba8_ = true;
+    }
+}
+
+void Player::restore_fbo_format(bool async_set) {
+    if (!software_gl_ || !fbo_rgba8_ || !can_control())
+        return;
+    if (async_set)
+        set_string_async("fbo-format", kFboFormatDefault);
+    else
+        mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "fbo-format", kFboFormatDefault);
+    fbo_rgba8_ = false;
 }
 
 void Player::apply_software_gl_workaround() {
@@ -263,19 +308,158 @@ void Player::apply_software_gl_workaround() {
     const char *text = renderer ? reinterpret_cast<const char *>(renderer) : nullptr;
     if (!use_software_scalers(text))
         return;
+    software_gl_ = true;
     // The render context does not exist yet, so these sets do not run on the
     // render thread. After init_gl returns, core calls go through the async API.
+    // Dumb mode disables user shaders. An effect leaves it off; None puts it
+    // back. The cheap scaler and post-process settings stay either way, so
+    // leaving dumb mode does not also turn the expensive path back on.
     auto *mpv = static_cast<mpv_handle *>(mpv_);
-    const int err = mpv_set_property_string(mpv, "gpu-dumb-mode", "yes");
+    const bool dumb = software_dumb_mode(true, shaders_wanted_);
+    const char *value = dumb ? "yes" : "no";
+    const int err = mpv_set_property_string(mpv, "gpu-dumb-mode", value);
     if (err < 0)
-        lv_log("lunduke-video: gpu-dumb-mode=yes failed: %s\n", mpv_error_string(err));
+        lv_log("lunduke-video: gpu-dumb-mode=%s failed: %s\n", value, mpv_error_string(err));
     else
-        lv_log("lunduke-video: software GL renderer (%s); gpu-dumb-mode=yes\n", text ? text : "unknown");
-    for (const MpOption &option : kBilinearScalers) {
-        const int scaler = mpv_set_property_string(mpv, option.name, option.value);
-        if (scaler < 0)
-            lv_log("lunduke-video: %s=%s failed: %s\n", option.name, option.value, mpv_error_string(scaler));
+        dumb_mode_ = dumb;
+    lv_log("lunduke-video: software GL renderer (%s); gpu-dumb-mode=%s%s\n", text ? text : "unknown", value,
+           dumb ? "" : " (video effect; user shaders do not run in dumb mode)");
+    apply_software_gl_cheap(false, shaders_wanted_);
+}
+
+void Player::set_pending_shaders(const std::vector<std::string> &paths) {
+    pending_shaders_ = paths;
+    shaders_wanted_ = !paths.empty();
+}
+
+void Player::queue_dumb_mode(bool on) {
+    if (!software_gl_ || !can_control() || on == dumb_mode_)
+        return;
+    set_string_async("gpu-dumb-mode", on ? "yes" : "no");
+    dumb_mode_ = on;
+}
+
+void Player::apply_shaders() {
+    if (!can_control() || !render_)
+        return;
+    // A new request may try again after a failure earlier in the session.
+    shader_fallback_ = false;
+    std::vector<EffectGlAction> steps;
+    effect_gl_actions(software_gl_, shaders_wanted_, steps);
+    for (const EffectGlAction step : steps) {
+        switch (step) {
+        case EffectGlAction::DumbOff:
+            queue_dumb_mode(false);
+            break;
+        case EffectGlAction::DumbOn:
+            queue_dumb_mode(true);
+            break;
+        case EffectGlAction::CheapSettings:
+            apply_software_gl_cheap(true, true);
+            break;
+        case EffectGlAction::FboRestore:
+            restore_fbo_format(true);
+            break;
+        case EffectGlAction::ShadersSet:
+        case EffectGlAction::ShadersClear:
+            push_shaders();
+            break;
+        }
     }
+}
+
+bool Player::take_effect_failure() {
+    const bool failed = effect_failure_pending_;
+    effect_failure_pending_ = false;
+    return failed;
+}
+
+bool Player::take_shader_confirm() {
+    const bool ready = shader_confirm_ready_;
+    shader_confirm_ready_ = false;
+    return ready;
+}
+
+void Player::note_shader_failure(const std::string &why) {
+    if (shader_fallback_)
+        return;
+    shader_fallback_ = true;
+    effect_failure_pending_ = true;
+    shader_confirm_armed_ = false;
+    shader_confirm_pending_ = false;
+    shader_confirm_ready_ = false;
+    std::string text = why;
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+        text.pop_back();
+    lv_log("lunduke-video: video effect failed (%s); using no effect for this session\n",
+           text.empty() ? "shader error" : text.c_str());
+    pending_shaders_.clear();
+    shaders_wanted_ = false;
+    // Clear first, then restore dumb mode. The flag above stops a failed
+    // clear from calling back into this function.
+    if (render_) {
+        push_shaders();
+        restore_fbo_format(true);
+        queue_dumb_mode(true);
+    }
+    signal_state_.emit();
+}
+
+bool Player::assign_shaders_sync() {
+    if (!can_control())
+        return !shaders_wanted_;
+    if (pending_shaders_.empty()) {
+        applied_shaders_.clear();
+        return true;
+    }
+    auto *mpv = static_cast<mpv_handle *>(mpv_);
+    const char *path = pending_shaders_.front().c_str();
+    const char *cmd[] = {"change-list", "glsl-shaders", "set", path, nullptr};
+    int err = mpv_command(mpv, cmd);
+    if (err < 0)
+        err = mpv_set_property_string(mpv, "glsl-shaders", path);
+    if (err < 0) {
+        lv_log("lunduke-video: glsl-shaders: %s\n", mpv_error_string(err));
+        return false;
+    }
+    applied_shaders_ = pending_shaders_;
+    shader_confirm_armed_ = true;
+    shader_confirm_pending_ = false;
+    return true;
+}
+
+void Player::push_shaders() {
+    if (!can_control() || !render_)
+        return;
+    if (pending_shaders_ == applied_shaders_)
+        return;
+    if (pending_shaders_.empty()) {
+        const char *cmd[] = {"change-list", "glsl-shaders", "clr", "", nullptr};
+        AsyncReply reply;
+        reply.kind = AsyncReply::Kind::Log;
+        reply.what = "glsl-shaders";
+        if (command_async(cmd, std::move(reply)) != 0)
+            applied_shaders_.clear();
+        else if (!shader_fallback_)
+            note_shader_failure("could not clear glsl-shaders");
+        return;
+    }
+    const char *cmd[] = {"change-list", "glsl-shaders", "set", pending_shaders_.front().c_str(), nullptr};
+    AsyncReply reply;
+    reply.kind = AsyncReply::Kind::Log;
+    reply.what = "glsl-shaders";
+    reply.path = pending_shaders_.front();
+    if (command_async(cmd, std::move(reply)) != 0)
+        applied_shaders_ = pending_shaders_;
+    else if (!shader_fallback_)
+        note_shader_failure("could not set glsl-shaders");
+}
+
+void Player::request_redraw() {
+    if (!render_ || shutdown_seen_)
+        return;
+    force_draw_ = true;
+    signal_frame_.emit();
 }
 
 void Player::shutdown_gl() {
@@ -298,7 +482,11 @@ void Player::render(int width_px, int height_px) {
     const uint64_t flags = mpv_render_context_update(ctx);
     const bool frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
     const bool resized = width_px != rendered_w_ || height_px != rendered_h_;
-    if (!frame && !resized)
+    const bool force = force_draw_;
+    force_draw_ = false;
+    // force is one shot after a shader change, including while paused.
+    // It is not a timer, so idle stays at rest.
+    if (!frame && !resized && !force)
         return;
     if (!has_file_)
         return;
@@ -326,6 +514,13 @@ void Player::render(int width_px, int height_px) {
     if (err < 0 && !render_error_logged_) {
         render_error_logged_ = true;
         lv_log("lunduke-video: render: %s\n", mpv_error_string(err));
+    }
+    // The compile, and its error log, happen inside the render call. The log
+    // is delivered on the wakeup. Saving waits until that queue is drained.
+    if (err >= 0 && shader_confirm_armed_ && shaders_wanted_ && !shader_fallback_ && !applied_shaders_.empty()) {
+        shader_confirm_armed_ = false;
+        shader_confirm_pending_ = true;
+        wakeup_.emit();
     }
     rendered_w_ = width_px;
     rendered_h_ = height_px;
@@ -440,6 +635,23 @@ void Player::on_async_reply(uint64_t id, int err) {
         if ((reply.kind == AsyncReply::Kind::Loadfile || reply.kind == AsyncReply::Kind::QueueFile) &&
             reply.tried_alternate)
             loadfile_has_index_ = reply.used_index;
+        // The new shader is already applied. Draw the current frame once,
+        // including when playback is paused.
+        if (reply.what == "glsl-shaders" && !applied_shaders_.empty()) {
+            shader_confirm_armed_ = true;
+            shader_confirm_pending_ = false;
+        }
+        if (reply.what == "glsl-shaders" || reply.what == "gpu-dumb-mode")
+            request_redraw();
+        return;
+    }
+    if (reply.what == "glsl-shaders") {
+        applied_shaders_.clear();
+        note_shader_failure(mpv_error_string(err));
+        return;
+    }
+    if (reply.what == "gpu-dumb-mode" && shaders_wanted_) {
+        note_shader_failure(mpv_error_string(err));
         return;
     }
     const char *what = reply.what.empty() ? "mpv" : reply.what.c_str();
@@ -858,6 +1070,13 @@ void Player::on_mpv_events() {
             break;
         notify = handle_event(ev) || notify;
     }
+    // The compile error, if this draw produced one, was in the queue just
+    // drained. A choice is confirmed only when that queue had no failure.
+    if (shader_confirm_pending_ && !shader_fallback_ && shaders_wanted_ && !applied_shaders_.empty()) {
+        shader_confirm_pending_ = false;
+        shader_confirm_ready_ = true;
+        notify = true;
+    }
     if (notify)
         signal_state_.emit();
 }
@@ -1003,11 +1222,13 @@ bool Player::handle_event(void *raw) {
         return true;
     }
     case MPV_EVENT_LOG_MESSAGE: {
-        if (!lunduke_video_debug())
-            return false;
         auto *log = static_cast<mpv_event_log_message *>(ev->data);
-        if (log && log->text)
-            lv_log("mpv: %s", log->text);
+        if (log && log->text) {
+            if (lunduke_video_debug())
+                lv_log("mpv: %s", log->text);
+            if (shader_log_is_failure(log->text))
+                note_shader_failure(log->text);
+        }
         return false;
     }
     default:

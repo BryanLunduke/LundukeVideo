@@ -8,6 +8,9 @@
 class App : public Gtk::Application {
 public:
     static Glib::RefPtr<App> create();
+    // Canonical effect id from --effect, applied when the window is created.
+    // A later launch passes the same id through the environment instead.
+    void set_startup_effect(const std::string &id) { startup_effect_ = id; }
 
 protected:
     App();
@@ -22,4 +25,5 @@ private:
     void install_icon();
     void install_accels();
     MainWindow *window_ = nullptr;
+    std::string startup_effect_;
 };

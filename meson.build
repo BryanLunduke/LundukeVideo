@@ -19,6 +19,7 @@ gdk_x11_dep = dependency('gdk-x11-3.0')
 x11_dep = dependency('x11')
 
 icon_installed = join_paths(get_option('prefix'), get_option('datadir'), 'icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg')
+shader_dir = join_paths(get_option('prefix'), get_option('datadir'), 'lunduke-video/shaders')
 
 lunduke_video = executable(
   'lunduke-video',
@@ -33,6 +34,7 @@ lunduke_video = executable(
   cpp_args: [
     '-DLUNDUKE_VIDEO_VERSION="@0@"'.format(meson.project_version()),
     '-DLUNDUKE_VIDEO_ICON_INSTALLED="@0@"'.format(icon_installed),
+    '-DLUNDUKE_VIDEO_SHADER_DIR="@0@"'.format(shader_dir),
   ],
   install: true,
 )
@@ -102,7 +104,29 @@ test_cli = executable(
   dependencies: [glib_dep],
   install: false,
 )
-test('cli', test_cli, args: [lunduke_video.full_path()], timeout: 30, is_parallel: false)
+test('cli', test_cli, args: [lunduke_video.full_path()], timeout: 60, is_parallel: false)
+
+test_effect = executable(
+  'test_video_effect',
+  files('tests/test_video_effect.cpp'),
+  cpp_args: '-DLUNDUKE_SHADER_SRC="@0@"'.format(join_paths(meson.current_source_dir(), 'data/shaders')),
+  install: false,
+)
+test('video_effect', test_effect)
+
+test_shader = executable(
+  'test_shader_load',
+  files('tests/test_shader_load.cpp'),
+  dependencies: [mpv_dep, epoxy_dep, x11_dep],
+  install: false,
+)
+test(
+  'shader_load',
+  test_shader,
+  args: [join_paths(meson.current_source_dir(), 'data/shaders')],
+  timeout: 120,
+  is_parallel: false,
+)
 
 test(
   'no_qt',
@@ -126,3 +150,12 @@ install_data(
 )
 
 install_man('data/lunduke-video.1')
+
+install_data(
+  [
+    'data/shaders/crt-bw.glsl',
+    'data/shaders/crt-color.glsl',
+    'data/shaders/crt-vhs.glsl',
+  ],
+  install_dir: join_paths(get_option('datadir'), 'lunduke-video/shaders'),
+)

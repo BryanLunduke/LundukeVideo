@@ -10,6 +10,14 @@ Files: data/org.lunduke.LundukeVideo.metainfo.xml
 Copyright: 2026 Bryan Lunduke
 License: CC0-1.0
 
+Files: data/shaders/*
+Copyright: 2026 Bryan Lunduke
+License: GPL-3.0-or-later
+Comment:
+ The CRT barrel warp, scanline mix, grey weights, and flicker follow the
+ formulas in Lunduke Terminal (GPL-3.0-or-later), which reimplemented the
+ cool-retro-term 1.2.0 approach. No third-party shader source is included.
+
 License: GPL-3.0-or-later
  The full text of the GPL is distributed in /usr/share/common-licenses/GPL-3
  on Debian systems.

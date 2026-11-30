@@ -37,7 +37,11 @@ public:
 
     // Called on the GTK thread with the GL context current.
     // x11_display is the X11 Display* (XLibre). It is not used as a window.
-    bool init_gl(void *x11_display);
+    // pixel_scale is the GTK scale factor. The window stages shader paths
+    // before the render context exists. gpu-dumb-mode can change later on
+    // that live context; rebuilding it drops the video track.
+    bool init_gl(void *x11_display, int pixel_scale = 1);
+    sigc::signal<void, int> signal_before_gl() { return signal_before_gl_; }
     // Frees the render context. The GL context must be current, except when
     // no context was created. The handle is destroyed later, never here.
     void shutdown_gl();
@@ -73,6 +77,20 @@ public:
     // time out waiting for a render. Audio keeps going.
     void set_video_suspended(bool suspended);
 
+    // Shader paths for the live context. Empty means no effect. Safe before
+    // init_gl; call apply_shaders() once the context exists.
+    void set_pending_shaders(const std::vector<std::string> &paths);
+    // Push the pending list. On a software renderer this also toggles
+    // gpu-dumb-mode without rebuilding the render context.
+    void apply_shaders();
+    // True once, after a shader failed to load or compile. The picture has
+    // already been put back to no effect for this session.
+    bool take_effect_failure();
+    // True once, after a frame was drawn with the shader that was just set
+    // and the log queue from that draw had no compile error. The window
+    // saves the choice then.
+    bool take_shader_confirm();
+
     bool has_file() const { return has_file_; }
     // True from the load request until FILE_LOADED or a failed open.
     bool opening() const { return !requested_path_.empty(); }
@@ -107,6 +125,13 @@ private:
     void create_core();
     void destroy_mpv();
     void apply_software_gl_workaround();
+    void apply_software_gl_cheap(bool async_set, bool include_fbo);
+    bool assign_shaders_sync();
+    void push_shaders();
+    void queue_dumb_mode(bool on);
+    void restore_fbo_format(bool async_set);
+    void request_redraw();
+    void note_shader_failure(const std::string &why);
     void on_mpv_events();
     void on_request_frame();
     // True when the window should refresh. A time-pos tick inside the same
@@ -235,6 +260,21 @@ private:
     bool render_logged_ = false;
     bool frame_logged_ = false;
     bool render_error_logged_ = false;
+    bool software_gl_ = false;
+    bool dumb_mode_ = false;
+    bool shaders_wanted_ = false;
+    bool force_draw_ = false;
+    bool shader_fallback_ = false;
+    bool effect_failure_pending_ = false;
+    bool shader_confirm_armed_ = false;
+    // A frame has been drawn. The save waits until the log queue from that
+    // draw has been drained, because the compile error arrives as a log.
+    bool shader_confirm_pending_ = false;
+    bool shader_confirm_ready_ = false;
+    bool fbo_rgba8_ = false;
+    std::vector<std::string> pending_shaders_;
+    std::vector<std::string> applied_shaders_;
+    sigc::signal<void, int> signal_before_gl_;
 
     uint64_t next_reply_ = 1;
     std::unordered_map<uint64_t, AsyncReply> replies_;

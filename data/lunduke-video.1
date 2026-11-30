@@ -55,8 +55,67 @@ Without
 .BR \-\-display ,
 a second launch is handed to the window that is already open.
 .TP
+.BI \-\-effect " EFFECT"
+Video effect for the picture.
+.B none
+is no effect, and is the default.
+.B bw
+is CRT (Black and White TV): grayscale with a warm phosphor tint, scanlines,
+mild barrel curvature, a vignette, rounded corners, glow, and light flicker
+and grain.
+.B color
+is CRT (Color TV): scanlines, a shadow mask, mild curvature and vignette,
+glow, and a slight softness.
+.B vhs
+is CRT (Color TV VHS): the color tube plus chroma smear, lower color
+resolution, a slight tracking wobble, tape noise, and an occasional
+head-switch band along the bottom of the picture.
+The same names are in the
+.B Video Effect
+menu.
+The choice is saved after that shader has drawn a frame and the compile
+error log from that draw has been checked. It is used on the next launch.
+A missing file or a shader that does not compile is not saved, and the
+previous choice stays.
+The effect is drawn on the video only. The control bar, menus, and seek bar
+are unchanged, including in fullscreen.
+.TP
 .B \-\-
 The remaining arguments are files, even when they start with a dash.
+.SH VIDEO EFFECTS
+On a software OpenGL renderer (llvmpipe or softpipe) Lunduke Video sets
+mpv's
+.B gpu-dumb-mode
+so playback stays light. User shaders do not run in that mode, so choosing
+an effect turns dumb mode off on the live renderer, and
+.B None
+turns it back on. The picture is not torn down to make that change.
+Bilinear scaling stays, and so do the other cheap settings (no dither, no
+deband, no correct-downscaling, no sigmoid or linear scaling). While an
+effect is on, the intermediate framebuffer is
+.B rgba8
+instead of
+.BR auto .
+None restores
+.BR auto .
+The extra CPU is the shader. The cost grows with the window size.
+libmpv compiles a user shader on the thread that draws, inside the first
+draw that uses it. That first draw can hitch. Later draws of an effect
+already compiled in this session do not. Lunduke Video does not compile
+shaders ahead of that draw.
+Flicker, grain, and the VHS wobble and head-switch band advance only when a
+frame is drawn. Pausing does not keep redrawing.
+On llvmpipe, a 360p window stayed under one core for each effect, and a
+1080p window used a few cores. Paused playback stayed idle in every case.
+None is cheaper because dumb mode stays on.
+.PP
+The shaders are installed in
+.IR /usr/share/lunduke-video/shaders/ .
+They run at the window's pixel size, so the scanline pitch follows the
+window. On a high-DPI display the pitch is widened by the GTK scale factor.
+.B LUNDUKE_VIDEO_SHADER_DIR
+overrides that directory, which an uninstalled build uses to find
+.IR data/shaders .
 .SH KEYBOARD
 Keys apply while the window is focused.
 .B Space
@@ -102,7 +161,7 @@ Double-click the video to toggle fullscreen.
 .TP
 .B Right-click
 Right-click the video to open the menu. The menu has Open, recent files,
-play and pause, the playlist, subtitle and audio tracks, and Quit.
+play and pause, the playlist, Video Effect, subtitle and audio tracks, and Quit.
 .SH ENVIRONMENT
 .TP
 .B LUNDUKE_VIDEO_DEBUG
@@ -123,6 +182,22 @@ X display. Overridden by
 .I /usr/share/applications/org.lunduke.LundukeVideo.desktop
 Desktop entry. The window class is
 .BR lunduke-video .
+.TP
+.I /usr/share/lunduke-video/shaders/
+mpv user shaders for the CRT effects.
+.TP
+.I $XDG_DATA_HOME/lunduke-video/state
+Saved effect. One line,
+.BR effect=none ,
+.BR effect=bw ,
+.BR effect=color ,
+or
+.BR effect=vhs .
+When
+.B XDG_DATA_HOME
+is unset this is
+.IR ~/.local/share/lunduke-video/state .
+A missing file means no effect.
 .SH AUTHOR
 Bryan Lunduke.
 .SH SEE ALSO

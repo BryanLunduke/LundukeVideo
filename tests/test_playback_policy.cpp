@@ -308,6 +308,10 @@ static void test_mpv_accepts_options() {
         const int err = mpv_set_option_string(mpv, option.name, option.value);
         expect(err >= 0, option.name);
     }
+    for (const MpOption &option : kSoftwareGlCheap) {
+        const int err = mpv_set_option_string(mpv, option.name, option.value);
+        expect(err >= 0, option.name);
+    }
     for (const MpOption &option : kBuiltinScriptDisables) {
         const int err = mpv_set_option_string(mpv, option.name, option.value);
         expect(err >= 0 || err == MPV_ERROR_OPTION_NOT_FOUND, option.name);
