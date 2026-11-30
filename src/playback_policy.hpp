@@ -18,8 +18,8 @@ inline constexpr MpOption kBilinearScalers[] = {
 };
 
 // Builtin scripts still load when load-scripts=no. Names match mpv 0.40
-// (Debian trixie). Older libmpv may not know load-console, load-select, or
-// load-positioning; each one is set on its own and a missing name is ignored.
+// (Debian trixie). Older libmpv may not know every load-* switch (0.37 has
+// no load-commands); each one is set on its own and a missing name is ignored.
 inline constexpr MpOption kBuiltinScriptDisables[] = {
     {"ytdl", "no"},
     {"osc", "no"},
@@ -27,9 +27,64 @@ inline constexpr MpOption kBuiltinScriptDisables[] = {
     {"load-console", "no"},
     {"load-select", "no"},
     {"load-positioning", "no"},
+    {"load-commands", "no"},
+    {"load-auto-profiles", "no"},
 };
 
 inline constexpr unsigned kRenderWatchdogMs = 250;
+
+// mpv 0.38 made loadfile's third argument a playlist index. "pause=no" in
+// that slot is rejected ("must be an integer") and the file never opens.
+// 0.37 still takes options there. The index default is -1.
+inline bool loadfile_takes_index(const char *version) {
+    if (!version)
+        return false;
+    const char *p = version;
+    while (*p != '\0' && (*p < '0' || *p > '9'))
+        ++p;
+    if (*p == '\0')
+        return false;
+    int major = 0;
+    while (*p >= '0' && *p <= '9') {
+        major = major * 10 + (*p - '0');
+        ++p;
+    }
+    if (*p != '.')
+        return false;
+    ++p;
+    if (*p < '0' || *p > '9')
+        return false;
+    int minor = 0;
+    while (*p >= '0' && *p <= '9') {
+        minor = minor * 10 + (*p - '0');
+        ++p;
+    }
+    return major > 0 || minor >= 38;
+}
+
+// argv for mpv_command. options may be nullptr (append). The pointers are
+// the caller's; "-1" and the flag names are literals.
+struct LoadfileCommand {
+    const char *args[6];
+};
+
+inline LoadfileCommand make_loadfile(bool has_index, const char *path, const char *flags,
+                                     const char *options) {
+    LoadfileCommand command{};
+    command.args[0] = "loadfile";
+    command.args[1] = path;
+    command.args[2] = flags;
+    if (has_index) {
+        command.args[3] = "-1";
+        command.args[4] = options;
+        command.args[5] = nullptr;
+    } else {
+        command.args[3] = options;
+        command.args[4] = nullptr;
+        command.args[5] = nullptr;
+    }
+    return command;
+}
 
 // X11 keysyms. The unit test checks these against gdk/gdkkeysyms.h.
 inline constexpr unsigned kKeySpace = 0x020;

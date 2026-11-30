@@ -3,13 +3,18 @@
 #include "main_window.hpp"
 
 #include "debug.hpp"
+#include "launch.hpp"
 #include "time_format.hpp"
 
+#include <gdk/gdkx.h>
 #include <giomm/simpleaction.h>
+
+#include <X11/Xutil.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -60,9 +65,14 @@ const char *kOverlayCss = R"CSS(
   min-width: 14px;
   min-height: 14px;
 }
+.lv-time {
+  font-family: monospace;
+}
 )CSS";
 
 const gint64 kSeekBlockUs = 400000;
+
+void force_wm_class();
 
 }  // namespace
 
@@ -103,23 +113,24 @@ MainWindow::MainWindow() : video_(player_) {
         });
     }
 
+    // create_core logs its own failure before this signal is connected.
+    // A later GL failure is reported from init_gl through the signal above.
     if (!player_.ok()) {
-        show_error(player_.init_error().empty() ? "Could not start mpv." : player_.init_error());
-    } else if (!player_.gl_ready() && !player_.init_error().empty()) {
-        show_error(player_.init_error());
+        show_error(player_.init_error().empty() ? "Could not start mpv." : player_.init_error(), true);
     }
 
     on_player_state();
+    force_wm_class();
     video_.grab_focus();
     signal_map().connect([this] {
-        if (lunduke_video_debug()) {
-            std::fprintf(stderr, "ui ready\n");
-            std::fflush(stderr);
-        }
+        if (lunduke_video_debug())
+            lv_log("ui ready\n");
     });
 }
 
 MainWindow::~MainWindow() {
+    if (alive_)
+        *alive_ = false;
     state_conn_.disconnect();
     frame_conn_.disconnect();
     hide_conn_.disconnect();
@@ -153,6 +164,29 @@ void MainWindow::build_ui() {
     empty_events_.set_valign(Gtk::ALIGN_FILL);
     empty_events_.set_hexpand(true);
     empty_events_.set_vexpand(true);
+
+    audio_icon_.set_from_icon_name("audio-x-generic-symbolic", Gtk::ICON_SIZE_DIALOG);
+    audio_icon_.set_pixel_size(128);
+    audio_title_.set_halign(Gtk::ALIGN_CENTER);
+    audio_title_.set_ellipsize(Pango::ELLIPSIZE_END);
+    audio_title_.set_max_width_chars(48);
+    audio_title_.get_style_context()->add_class("dim-label");
+    audio_box_.set_halign(Gtk::ALIGN_CENTER);
+    audio_box_.set_valign(Gtk::ALIGN_CENTER);
+    audio_box_.pack_start(audio_icon_, Gtk::PACK_SHRINK);
+    audio_box_.pack_start(audio_title_, Gtk::PACK_SHRINK);
+    audio_events_.add(audio_box_);
+    audio_events_.get_style_context()->add_class("background");
+    {
+        Gdk::RGBA bg;
+        if (get_style_context()->lookup_color("theme_bg_color", bg))
+            audio_events_.override_background_color(bg);
+    }
+    audio_events_.set_halign(Gtk::ALIGN_FILL);
+    audio_events_.set_valign(Gtk::ALIGN_FILL);
+    audio_events_.set_hexpand(true);
+    audio_events_.set_vexpand(true);
+    audio_events_.hide();
 
     chip_label_.set_ellipsize(Pango::ELLIPSIZE_END);
     chip_label_.set_max_width_chars(48);
@@ -206,8 +240,10 @@ void MainWindow::build_ui() {
     });
 
     time_label_.set_text("0:00 / 0:00");
-    time_label_.set_width_chars(14);
+    // "00:00:00 / 00:00:00" is 17 characters. 14 clips the hour field.
+    time_label_.set_width_chars(17);
     time_label_.set_xalign(1.f);
+    time_label_.get_style_context()->add_class("lv-time");
 
     volume_.set_can_focus(false);
     volume_.set_tooltip_text("Volume");
@@ -248,18 +284,22 @@ void MainWindow::build_ui() {
 
     controls_revealer_.property_child_revealed().signal_changed().connect(
         sigc::mem_fun(*this, &MainWindow::sync_cursor));
+    controls_events_.signal_size_allocate().connect([this](Gtk::Allocation &) { apply_subtitle_margin(); });
 
     overlay_.add(video_);
     overlay_.add_overlay(empty_events_);
+    overlay_.add_overlay(audio_events_);
     overlay_.add_overlay(chip_revealer_);
     overlay_.add_overlay(controls_revealer_);
     add(overlay_);
 
     video_.signal_button_press_event().connect(sigc::mem_fun(*this, &MainWindow::on_video_button));
     empty_events_.signal_button_press_event().connect(sigc::mem_fun(*this, &MainWindow::on_video_button));
+    audio_events_.signal_button_press_event().connect(sigc::mem_fun(*this, &MainWindow::on_video_button));
     signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
     video_.signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
     empty_events_.signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
+    audio_events_.signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
     controls_events_.signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
     chip_events_.signal_motion_notify_event().connect(sigc::mem_fun(*this, &MainWindow::on_pointer_motion));
     controls_events_.signal_enter_notify_event().connect(
@@ -274,11 +314,14 @@ void MainWindow::build_ui() {
     enable_drop(*this);
     enable_drop(video_);
     enable_drop(empty_events_);
+    enable_drop(audio_events_);
 }
 
 void MainWindow::build_menu() {
     open_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::choose_file));
     play_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::toggle_pause));
+    next_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::playlist_next));
+    prev_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::playlist_prev));
     fullscreen_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::toggle_fullscreen));
     load_sub_item_.signal_activate().connect(sigc::mem_fun(*this, &MainWindow::choose_subtitle));
     ontop_item_.signal_toggled().connect(sigc::mem_fun(*this, &MainWindow::toggle_on_top));
@@ -293,6 +336,8 @@ void MainWindow::build_menu() {
     menu_.append(recent_item_);
     menu_.append(sep_file_);
     menu_.append(play_item_);
+    menu_.append(next_item_);
+    menu_.append(prev_item_);
     menu_.append(fullscreen_item_);
     menu_.append(sep_playback_);
     menu_.append(subtitle_item_);
@@ -317,7 +362,7 @@ void MainWindow::load_css() {
     try {
         provider->load_from_data(kOverlayCss);
     } catch (const Glib::Error &error) {
-        std::fprintf(stderr, "lunduke-video: css: %s\n", error.what().c_str());
+        lv_log("lunduke-video: css: %s\n", error.what().c_str());
         return;
     }
     auto screen = Gdk::Screen::get_default();
@@ -340,6 +385,13 @@ void MainWindow::add_player_actions() {
     add("leave-fullscreen", &MainWindow::leave_fullscreen);
     add("quit", &MainWindow::quit);
 
+    next_action_ = Gio::SimpleAction::create("playlist-next");
+    next_action_->signal_activate().connect([this](const Glib::VariantBase &) { playlist_next(); });
+    add_action(next_action_);
+    prev_action_ = Gio::SimpleAction::create("playlist-prev");
+    prev_action_->signal_activate().connect([this](const Glib::VariantBase &) { playlist_prev(); });
+    add_action(prev_action_);
+
     auto back = Gio::SimpleAction::create("seek-back");
     back->signal_activate().connect([this](const Glib::VariantBase &) { seek_by(-5); });
     add_action(back);
@@ -361,40 +413,158 @@ void MainWindow::enable_drop(Gtk::Widget &widget) {
     widget.signal_drag_data_received().connect(sigc::mem_fun(*this, &MainWindow::on_drag_data));
 }
 
-void MainWindow::open_path(const std::string &input) {
-    if (input.empty())
+namespace {
+
+struct ResolvedMedia {
+    bool ok = false;
+    std::string target;
+    std::string local_path;
+    std::string error;
+};
+
+std::string play_failure(const std::string &name, const std::string &reason) {
+    return "Could not play \"" + name + "\": " + reason + ".";
+}
+
+// file://, sftp://, and smb:// often have a local gvfs FUSE path. http(s)
+// and unmounted network URIs are handed to mpv as-is.
+bool local_path_for_uri(const std::string &uri, std::string &path) {
+    path.clear();
+    try {
+        auto file = Gio::File::create_for_uri(uri);
+        path = file->get_path();
+    } catch (const Glib::Error &) {
+        path.clear();
+    }
+    return !path.empty() && Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR);
+}
+
+ResolvedMedia resolve_media(const std::string &input, const std::string &cwd) {
+    ResolvedMedia out;
+    if (input.empty()) {
+        out.error = play_failure("file", "empty location");
+        return out;
+    }
+    if (looks_like_uri(input)) {
+        std::string path;
+        if (local_path_for_uri(input, path)) {
+            out.ok = true;
+            out.target = path;
+            out.local_path = path;
+            return out;
+        }
+        if (input.compare(0, 7, "file://") == 0) {
+            const std::string name = path.empty() ? input : path;
+            const std::string reason =
+                path.empty() || !Glib::file_test(path, Glib::FILE_TEST_EXISTS) ? "file does not exist"
+                                                                               : "not a file";
+            out.error = play_failure(name, reason);
+            return out;
+        }
+        out.ok = true;
+        out.target = input;
+        return out;
+    }
+    std::string path = input;
+    if (!Glib::path_is_absolute(path))
+        path = Glib::build_filename(cwd.empty() ? Glib::get_current_dir() : cwd, path);
+    if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS)) {
+        out.error = play_failure(path, "file does not exist");
+        return out;
+    }
+    if (!Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR)) {
+        out.error = play_failure(path, "not a file");
+        return out;
+    }
+    out.ok = true;
+    out.target = path;
+    out.local_path = path;
+    return out;
+}
+
+bool recent_mime_is_media(const std::string &mime) {
+    return (mime.size() >= 6 && mime.compare(0, 6, "video/") == 0) ||
+           (mime.size() >= 6 && mime.compare(0, 6, "audio/") == 0);
+}
+
+// GTK builds a 10x10 group-leader window during init, before the program
+// class can be forced to lowercase. Point every one of our top-level windows
+// at lunduke-video so StartupWMClass matches.
+void force_wm_class() {
+    GdkDisplay *gdisplay = gdk_display_get_default();
+    if (!gdisplay || !GDK_IS_X11_DISPLAY(gdisplay))
         return;
+    Display *display = gdk_x11_display_get_xdisplay(gdisplay);
+    Window root = DefaultRootWindow(display);
+    Window parent = 0;
+    Window *children = nullptr;
+    unsigned count = 0;
+    if (!XQueryTree(display, root, &root, &parent, &children, &count))
+        return;
+    char name[] = "lunduke-video";
+    XClassHint hint;
+    hint.res_name = name;
+    hint.res_class = name;
+    for (unsigned i = 0; i < count; ++i) {
+        XClassHint current{};
+        if (!XGetClassHint(display, children[i], &current))
+            continue;
+        const bool ours =
+            (current.res_name && std::strcmp(current.res_name, "lunduke-video") == 0) ||
+            (current.res_class && std::strcmp(current.res_class, "Lunduke-video") == 0) ||
+            (current.res_class && std::strcmp(current.res_class, "lunduke-video") == 0);
+        if (ours)
+            XSetClassHint(display, children[i], &hint);
+        if (current.res_name)
+            XFree(current.res_name);
+        if (current.res_class)
+            XFree(current.res_class);
+    }
+    if (children)
+        XFree(children);
+}
+
+}  // namespace
+
+void MainWindow::open_path(const std::string &input) {
+    open_inputs({input}, Glib::get_current_dir());
+}
+
+void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::string &cwd) {
     if (!player_.ok()) {
-        show_error(player_.init_error().empty() ? "Could not start mpv." : player_.init_error());
+        show_error(player_.init_error().empty() ? "Could not start mpv." : player_.init_error(), true);
         return;
     }
     if (player_.video_blocked()) {
         show_error(player_.video_block_reason().empty() ? "OpenGL is not available."
-                                                        : player_.video_block_reason());
+                                                        : player_.video_block_reason(),
+                   true);
         return;
     }
 
-    std::string path = input;
-    if (path.compare(0, 7, "file://") == 0) {
-        try {
-            path = Gio::File::create_for_uri(path)->get_path();
-        } catch (const Glib::Error &) {
-            show_error("Could not open that location.");
-            return;
+    std::vector<std::string> targets;
+    for (const std::string &input : inputs) {
+        const ResolvedMedia media = resolve_media(input, cwd);
+        if (!media.ok) {
+            if (!media.error.empty())
+                show_error(media.error);
+            continue;
         }
+        targets.push_back(media.target);
     }
-    if (!Glib::path_is_absolute(path))
-        path = Glib::build_filename(Glib::get_current_dir(), path);
-    if (!Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR)) {
-        show_error(path + " is not a file.");
+    if (targets.empty())
         return;
-    }
 
-    opened_path_ = path;
-    const auto base = Glib::path_get_basename(path);
+    opened_path_ = targets.front();
+    const bool remote = looks_like_uri(opened_path_);
+    const auto base = remote ? opened_path_ : Glib::path_get_basename(opened_path_);
     set_title(base + " — Lunduke Video");
     chip_label_.set_text(base);
-    player_.load_file(path);
+    audio_title_.set_text(base);
+    shown_base_ = base;
+    // Recent is updated from the file-loaded event, not from the request.
+    // A corrupt or missing file must not be listed.
+    player_.load_playlist(targets);
     present();
 }
 
@@ -406,26 +576,42 @@ void MainWindow::on_player_state() {
 
     if (have_file_) {
         empty_events_.hide();
-        if (!opened_path_.empty()) {
-            const auto base = Glib::path_get_basename(opened_path_);
-            set_title(base + " — Lunduke Video");
-            chip_label_.set_text(base);
-        } else if (!player_.media_title().empty()) {
+        std::string path = player_.media_path();
+        if (path.empty())
+            path = opened_path_;
+        if (!path.empty()) {
+            opened_path_ = path;
+            const bool remote = looks_like_uri(path);
+            const auto base = remote ? path : Glib::path_get_basename(path);
+            if (base != shown_base_) {
+                shown_base_ = base;
+                set_title(base + " — Lunduke Video");
+                chip_label_.set_text(base);
+                audio_title_.set_text(base);
+            }
+            if (!remote && player_.loaded_serial() != remembered_serial_) {
+                remembered_serial_ = player_.loaded_serial();
+                remember_recent(path);
+            }
+        } else if (!player_.media_title().empty() && player_.media_title() != shown_base_) {
+            shown_base_ = player_.media_title();
             set_title(player_.media_title() + " — Lunduke Video");
             chip_label_.set_text(player_.media_title());
+            audio_title_.set_text(player_.media_title());
         }
-        if (!had) {
-            try {
-                if (!opened_path_.empty())
-                    Gtk::RecentManager::get_default()->add_item(Glib::filename_to_uri(opened_path_));
-            } catch (const Glib::Error &) {
-            }
+        if (player_.has_video())
+            audio_events_.hide();
+        else
+            audio_events_.show();
+        if (!had || (!player_.paused() && was_paused)) {
             set_chrome_visible(true);
             schedule_hide();
         }
     } else {
         empty_events_.show();
+        audio_events_.hide();
         set_title("Lunduke Video");
+        shown_base_.clear();
         set_chrome_visible(false);
         if (hide_conn_.connected())
             hide_conn_.disconnect();
@@ -441,17 +627,19 @@ void MainWindow::on_player_state() {
 
     update_transport();
     ensure_render_watchdog();
+    sync_playlist_actions();
+    apply_subtitle_margin();
 
     if (lunduke_video_debug()) {
-        std::fprintf(stderr, "state has=%d pause=%d pos=%.3f dur=%.3f vol=%.1f mute=%d\n",
-                     have_file_ ? 1 : 0, player_.paused() ? 1 : 0, player_.position(), player_.duration(),
-                     player_.volume(), player_.muted() ? 1 : 0);
-        std::fflush(stderr);
+        lv_log("state has=%d pause=%d pos=%.3f dur=%.3f vol=%.1f mute=%d video=%d playlist=%d draws=%d\n",
+               have_file_ ? 1 : 0, player_.paused() ? 1 : 0, player_.position(), player_.duration(),
+               player_.volume(), player_.muted() ? 1 : 0, player_.has_video() ? 1 : 0, player_.playlist_count(),
+               player_.render_count());
     }
 
     const std::string error = player_.take_error();
     if (!error.empty())
-        show_error(error);
+        show_error(error, true);
 }
 
 void MainWindow::sync_fullscreen_item() {
@@ -537,14 +725,14 @@ void MainWindow::on_drag_data(const Glib::RefPtr<Gdk::DragContext> &, int, int,
     const auto uris = data.get_uris();
     if (uris.empty())
         return;
-    try {
-        auto file = Gio::File::create_for_uri(uris[0]);
-        const auto path = file->get_path();
-        if (!path.empty())
-            open_path(path);
-    } catch (const Glib::Error &error) {
-        show_error(error.what());
+    std::vector<std::string> inputs;
+    inputs.reserve(uris.size());
+    for (const auto &uri : uris) {
+        if (!uri.empty())
+            inputs.emplace_back(uri);
     }
+    if (!inputs.empty())
+        open_inputs(inputs, Glib::get_current_dir());
 }
 
 bool MainWindow::on_video_button(GdkEventButton *event) {
@@ -581,22 +769,27 @@ bool MainWindow::on_chrome_crossing(GdkEventCrossing *event, bool entering) {
 }
 
 void MainWindow::choose_file() {
-    Gtk::FileChooserDialog dialog(*this, "Open Video", Gtk::FILE_CHOOSER_ACTION_OPEN);
+    Gtk::FileChooserDialog dialog(*this, "Open Media File", Gtk::FILE_CHOOSER_ACTION_OPEN);
     dialog.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
     dialog.add_button("_Open", Gtk::RESPONSE_ACCEPT);
     dialog.set_default_response(Gtk::RESPONSE_ACCEPT);
 
     auto videos = Gtk::FileFilter::create();
-    videos->set_name("Video files");
-    const char *mimes[] = {"video/mp4",        "video/webm",   "video/x-matroska", "video/ogg",
-                           "video/x-msvideo",  "video/quicktime", "video/mpeg",    "video/x-flv",
-                           "video/x-ms-wmv",   "video/3gpp",   "video/3gpp2",      "video/mp2t",
-                           "video/x-m4v",      "video/x-ogm+ogg"};
+    videos->set_name("Media files");
+    const char *mimes[] = {"video/mp4",       "video/webm",      "video/x-matroska", "video/ogg",
+                           "video/x-msvideo", "video/quicktime", "video/mpeg",       "video/x-flv",
+                           "video/x-ms-wmv",  "video/3gpp",      "video/3gpp2",      "video/mp2t",
+                           "video/x-m4v",     "video/x-ogm+ogg", "audio/mpeg",       "audio/mp4",
+                           "audio/x-m4a",     "audio/aac",       "audio/flac",       "audio/x-flac",
+                           "audio/ogg",       "audio/vorbis",    "audio/x-vorbis+ogg", "audio/opus",
+                           "audio/x-opus+ogg", "audio/wav",      "audio/x-wav",      "audio/webm",
+                           "audio/x-ms-wma",  "audio/x-matroska"};
     for (const char *mime : mimes)
         videos->add_mime_type(mime);
     const char *patterns[] = {"*.mp4", "*.m4v", "*.mkv",  "*.webm", "*.avi", "*.mov",
                               "*.ogv", "*.ogg", "*.mpg", "*.mpeg", "*.wmv", "*.flv",
-                              "*.ts",  "*.m2ts", "*.3gp"};
+                              "*.ts",  "*.m2ts", "*.3gp", "*.mp3", "*.m4a", "*.aac",
+                              "*.flac", "*.wav", "*.wma", "*.opus", "*.oga", "*.mka"};
     for (const char *pattern : patterns)
         videos->add_pattern(pattern);
     dialog.add_filter(videos);
@@ -649,6 +842,14 @@ void MainWindow::leave_fullscreen() {
 
 void MainWindow::toggle_pause() {
     player_.toggle_pause();
+}
+
+void MainWindow::playlist_next() {
+    player_.playlist_next();
+}
+
+void MainWindow::playlist_prev() {
+    player_.playlist_prev();
 }
 
 void MainWindow::seek_by(double seconds) {
@@ -733,10 +934,16 @@ void MainWindow::rebuild_dynamic_menus() {
         if (!info->exists())
             continue;
         const auto mime = info->get_mime_type();
-        if (mime.compare(0, 6, "video/") != 0)
+        if (!recent_mime_is_media(mime))
             continue;
         const auto uri = info->get_uri();
-        auto *item = Gtk::manage(new Gtk::MenuItem(info->get_display_name()));
+        auto *item = Gtk::manage(new Gtk::MenuItem());
+        auto *label = Gtk::manage(new Gtk::Label(info->get_display_name()));
+        label->set_halign(Gtk::ALIGN_START);
+        label->set_xalign(0.f);
+        label->set_ellipsize(Pango::ELLIPSIZE_MIDDLE);
+        label->set_max_width_chars(48);
+        item->add(*label);
         item->signal_activate().connect([this, uri] {
             if (rebuilding_menu_)
                 return;
@@ -752,7 +959,7 @@ void MainWindow::rebuild_dynamic_menus() {
         ++shown;
     }
     if (shown == 0) {
-        auto *none = Gtk::manage(new Gtk::MenuItem("No recent videos"));
+        auto *none = Gtk::manage(new Gtk::MenuItem("No recent files"));
         none->set_sensitive(false);
         recent_menu_.append(*none);
     }
@@ -801,24 +1008,81 @@ void MainWindow::rebuild_dynamic_menus() {
     rebuilding_menu_ = false;
 }
 
-void MainWindow::show_error(const std::string &message) {
+void MainWindow::show_error(const std::string &message, bool already_logged) {
     if (message.empty())
         return;
-    std::fprintf(stderr, "lunduke-video: %s\n", message.c_str());
+    // Player errors are already on stderr. Logging them here printed each one twice.
+    if (!already_logged)
+        lv_log("lunduke-video: %s\n", message.c_str());
     queued_error_ = message;
     if (error_queued_)
         return;
     error_queued_ = true;
-    Glib::signal_idle().connect_once([this] {
+    auto alive = alive_;
+    Glib::signal_idle().connect_once([this, alive] {
+        if (!alive || !*alive)
+            return;
         error_queued_ = false;
         const std::string text = queued_error_;
         queued_error_.clear();
         if (text.empty())
             return;
-        Gtk::MessageDialog dialog(*this, "Lunduke Video", false, Gtk::MESSAGE_ERROR, Gtk::BUTTONS_OK, true);
-        dialog.set_secondary_text(text);
+        Gtk::MessageDialog dialog(*this, text, false, Gtk::MESSAGE_ERROR, Gtk::BUTTONS_OK, true);
         dialog.run();
     });
+}
+
+void MainWindow::remember_recent(const std::string &path) {
+    // Only a real local path. Called after mpv reports the file loaded.
+    if (path.empty() || path == last_recent_path_ || looks_like_uri(path))
+        return;
+    if (!Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR))
+        return;
+    try {
+        const auto uri = Glib::filename_to_uri(path);
+        Gtk::RecentManager::Data data;
+        data.app_name = "lunduke-video";
+        data.app_exec = "lunduke-video %u";
+        data.is_private = false;
+        try {
+            auto info = Gio::File::create_for_path(path)->query_info(G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
+                                                                     Gio::FILE_QUERY_INFO_NONE);
+            data.mime_type = info->get_content_type();
+        } catch (const Glib::Error &) {
+        }
+        if (data.mime_type.empty())
+            Gtk::RecentManager::get_default()->add_item(uri);
+        else
+            Gtk::RecentManager::get_default()->add_item(uri, data);
+        last_recent_path_ = path;
+    } catch (const Glib::Error &) {
+    }
+}
+
+void MainWindow::apply_subtitle_margin() {
+    int margin = 0;
+    if (have_file_ && chrome_visible_) {
+        const int scale = std::max(1, video_.get_scale_factor());
+        int bar = controls_events_.get_allocated_height();
+        if (bar < 8)
+            bar = 56;
+        const int extra = controls_revealer_.get_margin_bottom() + 8;
+        margin = (bar + extra) * scale;
+        const int limit = std::max(0, video_.get_allocated_height() * scale / 3);
+        if (limit > 0 && margin > limit)
+            margin = limit;
+    }
+    player_.set_subtitle_margin(margin);
+}
+
+void MainWindow::sync_playlist_actions() {
+    const bool multi = have_file_ && player_.playlist_count() > 1;
+    next_item_.set_sensitive(multi);
+    prev_item_.set_sensitive(multi);
+    if (next_action_)
+        next_action_->set_enabled(multi);
+    if (prev_action_)
+        prev_action_->set_enabled(multi);
 }
 
 void MainWindow::set_chrome_visible(bool visible) {
@@ -836,10 +1100,9 @@ void MainWindow::set_chrome_visible(bool visible) {
         time_overlay_dirty_ = true;
         update_transport();
     }
-    if (lunduke_video_debug()) {
-        std::fprintf(stderr, "ui overlay=%d\n", visible ? 1 : 0);
-        std::fflush(stderr);
-    }
+    if (lunduke_video_debug())
+        lv_log("ui overlay=%d\n", visible ? 1 : 0);
+    apply_subtitle_margin();
     sync_cursor();
 }
 
@@ -897,10 +1160,8 @@ bool MainWindow::on_window_state_event(GdkEventWindowState *event) {
                                              Gtk::ICON_SIZE_BUTTON);
         fullscreen_button_.set_tooltip_text(fullscreen_ ? "Leave fullscreen" : "Fullscreen");
         sync_fullscreen_item();
-        if (lunduke_video_debug()) {
-            std::fprintf(stderr, "ui fullscreen=%d\n", fullscreen_ ? 1 : 0);
-            std::fflush(stderr);
-        }
+        if (lunduke_video_debug())
+            lv_log("ui fullscreen=%d\n", fullscreen_ ? 1 : 0);
     }
     return Gtk::ApplicationWindow::on_window_state_event(event);
 }

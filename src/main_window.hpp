@@ -7,12 +7,19 @@
 #include "player.hpp"
 #include "video_area.hpp"
 
+#include <memory>
+#include <string>
+#include <vector>
+
 class MainWindow : public Gtk::ApplicationWindow {
 public:
     MainWindow();
     ~MainWindow() override;
 
     void open_path(const std::string &path);
+    // cwd is the command line's working directory. Paths, file:// URIs, and
+    // http(s) URLs are accepted. The first item plays and the rest queue.
+    void open_inputs(const std::vector<std::string> &inputs, const std::string &cwd);
 
 protected:
     bool on_key_press_event(GdkEventKey *event) override;
@@ -37,6 +44,8 @@ private:
     void toggle_fullscreen();
     void leave_fullscreen();
     void toggle_pause();
+    void playlist_next();
+    void playlist_prev();
     void seek_by(double seconds);
     void volume_by(double delta);
     void toggle_mute();
@@ -47,7 +56,10 @@ private:
     void show_context_menu(const GdkEvent *event);
     void rebuild_dynamic_menus();
     void clear_menu(Gtk::Menu &menu);
-    void show_error(const std::string &message);
+    void show_error(const std::string &message, bool already_logged = false);
+    void apply_subtitle_margin();
+    void remember_recent(const std::string &path);
+    void sync_playlist_actions();
 
     void set_chrome_visible(bool visible);
     void schedule_hide();
@@ -70,6 +82,11 @@ private:
     Gtk::Box empty_box_{Gtk::ORIENTATION_VERTICAL, 12};
     Gtk::Label empty_label_;
     Gtk::Button open_button_;
+
+    Gtk::EventBox audio_events_;
+    Gtk::Box audio_box_{Gtk::ORIENTATION_VERTICAL, 12};
+    Gtk::Image audio_icon_;
+    Gtk::Label audio_title_;
 
     Gtk::Revealer chip_revealer_;
     Gtk::EventBox chip_events_;
@@ -94,6 +111,8 @@ private:
     Gtk::MenuItem recent_item_{"Open _Recent", true};
     Gtk::SeparatorMenuItem sep_file_;
     Gtk::MenuItem play_item_{"Play", true};
+    Gtk::MenuItem next_item_{"_Next", true};
+    Gtk::MenuItem prev_item_{"Pre_vious", true};
     Gtk::MenuItem fullscreen_item_{"_Fullscreen", true};
     Gtk::SeparatorMenuItem sep_playback_;
     Gtk::MenuItem subtitle_item_{"_Subtitle Track", true};
@@ -106,12 +125,18 @@ private:
     Gtk::MenuItem quit_item_{"_Quit", true};
 
     Glib::RefPtr<Gdk::Cursor> blank_cursor_;
+    Glib::RefPtr<Gio::SimpleAction> next_action_;
+    Glib::RefPtr<Gio::SimpleAction> prev_action_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     sigc::connection state_conn_;
     sigc::connection frame_conn_;
     sigc::connection hide_conn_;
     sigc::connection render_watch_conn_;
 
     std::string opened_path_;
+    std::string last_recent_path_;
+    int remembered_serial_ = 0;
+    std::string shown_base_;
     bool have_file_ = false;
     bool fullscreen_ = false;
     bool chrome_visible_ = false;

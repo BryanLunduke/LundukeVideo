@@ -26,6 +26,12 @@ int main() {
     expect(format_time(3600), "1:00:00", "hour");
     expect(format_time(3661), "1:01:01", "hour minute second");
     expect(format_time(59.6), "1:00", "round up");
+    expect(format_time(359999), "99:59:59", "clock cap");
+    expect(format_time(360000), "--:--", "above 99 hours");
+    expect(format_time(2147483648.0), "--:--", "past 32-bit");
+    expect(format_time(1.0e20), "--:--", "absurd duration");
+    expect(format_time(INFINITY), "0:00", "infinity");
+    expect(format_time(-1.0e20), "0:00", "huge negative");
     if (failures) {
         std::cerr << failures << " failure(s)\n";
         return EXIT_FAILURE;

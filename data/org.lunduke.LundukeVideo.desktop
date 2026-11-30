@@ -1,11 +1,12 @@
 [Desktop Entry]
 Name=Lunduke Video
-Comment=Play videos
-Exec=lunduke-video %F
+Comment=Play videos and audio
+Exec=lunduke-video %U
 Icon=org.lunduke.LundukeVideo
 Terminal=false
 Type=Application
 Categories=AudioVideo;Video;Player;
-MimeType=video/mp4;video/x-matroska;video/webm;video/ogg;video/x-msvideo;video/vnd.avi;video/quicktime;video/x-flv;video/x-ms-wmv;video/mpeg;video/mp2t;video/3gpp;video/3gpp2;video/x-m4v;video/x-ogm+ogg;
+Keywords=Video;Player;Movie;Audio;
+MimeType=video/mp4;video/x-matroska;video/webm;video/ogg;video/x-msvideo;video/vnd.avi;video/quicktime;video/x-flv;video/x-ms-wmv;video/mpeg;video/mp2t;video/3gpp;video/3gpp2;video/x-m4v;video/x-ogm+ogg;audio/mpeg;audio/mp4;audio/x-m4a;audio/aac;audio/flac;audio/x-flac;audio/ogg;audio/vorbis;audio/x-vorbis+ogg;audio/opus;audio/x-opus+ogg;audio/wav;audio/x-wav;audio/webm;audio/x-ms-wma;audio/x-matroska;
 StartupNotify=true
-StartupWMClass=org.lunduke.LundukeVideo
+StartupWMClass=lunduke-video

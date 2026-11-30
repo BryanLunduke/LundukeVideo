@@ -16,8 +16,8 @@ gtkmm_dep = dependency('gtkmm-3.0', version: '>=3.24')
 mpv_dep = dependency('mpv')
 epoxy_dep = dependency('epoxy')
 gdk_x11_dep = dependency('gdk-x11-3.0')
+x11_dep = dependency('x11')
 
-icon_source = join_paths(meson.project_source_root(), 'data/icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg')
 icon_installed = join_paths(get_option('prefix'), get_option('datadir'), 'icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg')
 
 executable(
@@ -29,10 +29,9 @@ executable(
     'src/video_area.cpp',
     'src/player.cpp',
   ),
-  dependencies: [gtkmm_dep, mpv_dep, epoxy_dep, gdk_x11_dep],
+  dependencies: [gtkmm_dep, mpv_dep, epoxy_dep, gdk_x11_dep, x11_dep],
   cpp_args: [
     '-DLUNDUKE_VIDEO_VERSION="@0@"'.format(meson.project_version()),
-    '-DLUNDUKE_VIDEO_ICON_SOURCE="@0@"'.format(icon_source),
     '-DLUNDUKE_VIDEO_ICON_INSTALLED="@0@"'.format(icon_installed),
   ],
   install: true,
@@ -54,6 +53,21 @@ test_policy = executable(
 )
 test('playback_policy', test_policy)
 
+test_launch = executable(
+  'test_launch',
+  files('tests/test_launch.cpp'),
+  install: false,
+)
+test('launch', test_launch)
+
+test_load = executable(
+  'test_loadfile',
+  files('tests/test_loadfile.cpp'),
+  dependencies: [mpv_dep],
+  install: false,
+)
+test('loadfile', test_load)
+
 test(
   'no_qt',
   find_program('tests/no_qt.sh'),
@@ -74,3 +88,5 @@ install_data(
   'data/icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg',
   install_dir: join_paths(get_option('datadir'), 'icons/hicolor/scalable/apps'),
 )
+
+install_man('data/lunduke-video.1')

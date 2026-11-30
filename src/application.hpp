@@ -21,7 +21,5 @@ private:
     void ensure_window();
     void install_icon();
     void install_accels();
-    void open_argument(const std::string &path, const std::string &cwd);
-
     MainWindow *window_ = nullptr;
 };

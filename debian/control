@@ -4,11 +4,11 @@ Priority: optional
 Maintainer: LCOS <lcos@lunduke.com>
 Homepage: https://lunduke.com
 Standards-Version: 4.6.2
+Rules-Requires-Root: no
 Build-Depends: debhelper-compat (= 13),
  meson,
  ninja-build,
- g++,
- pkg-config,
+ pkgconf,
  libgtkmm-3.0-dev,
  libmpv-dev,
  libepoxy-dev,

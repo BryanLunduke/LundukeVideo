@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 
-// LUNDUKE_VIDEO_DEBUG=1 prints playback state and the first non-black frame.
+// LUNDUKE_VIDEO_DEBUG=1 prints playback state, overlay changes, and mpv's
+// own log, including hardware-decoder probes. A normal run asks mpv for
+// errors only (msg-level=all=error) and leaves the process stderr alone.
+
 inline bool lunduke_video_debug() {
     const char *value = std::getenv("LUNDUKE_VIDEO_DEBUG");
     return value != nullptr && value[0] != '\0' && value[0] != '0';
+}
+
+inline void lv_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(stderr, fmt, ap);
+    va_end(ap);
 }

@@ -1,0 +1,59 @@
+.TH LUNDUKE-VIDEO 1 "November 2026" "1.1.0" "Lunduke Video"
+.SH NAME
+lunduke-video \- play video and audio files
+.SH SYNOPSIS
+.B lunduke-video
+[\fIOPTION\fR]... [\fIFILE\fR|\fIURL\fR]...
+.SH DESCRIPTION
+.B lunduke-video
+plays video and audio on the XLibre desktop.
+It uses GTK 3 and libmpv, and it does not use Qt.
+.PP
+With more than one
+.IR FILE ,
+the first plays and the rest are queued.
+.B Next
+and
+.B Previous
+in the menu, or Page Down and Page Up, move through that playlist.
+.PP
+A
+.I FILE
+may be a path or a URI.
+.B file://
+URIs and gvfs paths for
+.B sftp://
+and
+.B smb://
+are opened as local files when a path is available. Other URIs, including
+.B http://
+and
+.BR https:// ,
+are passed to libmpv.
+An unknown option prints the usage text and exits with status 1, without a window.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Print help and exit without opening a window.
+.TP
+.B \-\-version
+Print the version and exit without opening a window.
+.TP
+.B \-\-
+The remaining arguments are files, even when they start with a dash.
+.SH ENVIRONMENT
+.TP
+.B LUNDUKE_VIDEO_DEBUG
+When set to a non-empty value other than
+.BR 0 ,
+playback state and mpv's hardware-decoder probe messages are written to standard error.
+A normal run hides that probe noise.
+.SH FILES
+.TP
+.I /usr/share/applications/org.lunduke.LundukeVideo.desktop
+Desktop entry. The window class is
+.BR lunduke-video .
+.SH AUTHOR
+Bryan Lunduke.
+.SH SEE ALSO
+.BR mpv (1)
