@@ -6,8 +6,10 @@
 #include <glibmm/dispatcher.h>
 #include <sigc++/sigc++.h>
 
+#include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // Playback backend. The window talks only to this class so libmpv can be
@@ -67,8 +69,14 @@ public:
     void set_subtitle_track(int id);
     // Extra bottom margin, in render pixels, so subtitles clear the bar.
     void set_subtitle_margin(int scaled_px);
+    // Iconified windows are not drawn. Stop video decode so mpv does not
+    // time out waiting for a render. Audio keeps going.
+    void set_video_suspended(bool suspended);
 
     bool has_file() const { return has_file_; }
+    // True from the load request until FILE_LOADED or a failed open.
+    bool opening() const { return !requested_path_.empty(); }
+    const std::string &requested_path() const { return requested_path_; }
     bool has_video() const { return has_video_; }
     bool paused() const { return paused_; }
     bool idle() const { return idle_; }
@@ -101,16 +109,20 @@ private:
     void apply_software_gl_workaround();
     void on_mpv_events();
     void on_request_frame();
-    void handle_event(void *event);
-    void refresh_tracks();
+    // True when the window should refresh. A time-pos tick inside the same
+    // second returns false so the controls are not rebuilt every frame.
+    bool handle_event(void *event);
+    void apply_track_list(const void *node);
+    void apply_playlist(const void *node);
     void note_error(const std::string &message);
     void log_mpv(int err, const char *what) const;
     void log_frame_sample(int fbo, int width, int height);
     void resume_after_eof();
     void restart_from_start();
+    void replay_current_item();
     void sync_pause_property();
-    void refresh_end_state();
     void observe(const char *name, int format);
+    bool note_position(double position);
     std::string playlist_filename(int64_t id);
     void remember_start(int64_t id);
     std::string failed_path(int64_t id);
@@ -118,12 +130,30 @@ private:
         std::string path;
         bool selected = false;
     };
-    std::vector<ExternalSub> external_subtitles() const;
     void restore_external_subtitles();
     bool can_control() const;
     void playlist_step(bool next);
-    int command_loadfile(const char *path, const char *flags, const char *options);
-    std::string media_label() const;
+
+    // Queued core calls. The GTK thread is the render thread, so a blocking
+    // get, set, or command can deadlock libmpv during a VO reconfig.
+    struct AsyncReply {
+        enum class Kind { Log, Loadfile, QueueFile, Subtitle, EofSeek } kind = Kind::Log;
+        std::string what;
+        std::string path;
+        std::string flags;
+        std::string options;
+        bool has_options = false;
+        bool used_index = false;
+        bool tried_alternate = false;
+    };
+    uint64_t command_async(const char *const *args, AsyncReply reply);
+    void set_property_async(const char *name, int format, void *data);
+    void set_flag_async(const char *name, int flag);
+    void set_int_async(const char *name, int64_t value);
+    void set_double_async(const char *name, double value);
+    void set_string_async(const char *name, const char *value);
+    int queue_loadfile(const std::string &path, const char *flags, const char *options, AsyncReply::Kind kind);
+    void on_async_reply(uint64_t id, int err);
 
     static void wakeup_thunk(void *data);
     static void update_thunk(void *data);
@@ -143,7 +173,11 @@ private:
     bool idle_ = true;
     bool muted_ = false;
     bool video_blocked_ = false;
+    bool video_suspended_ = false;
     bool shutdown_seen_ = false;
+    bool have_position_ = false;
+    // FILE_LOADED asked for pause. Ignore a stale pause=no that arrives after.
+    bool pause_hold_ = false;
     // True on libmpv >= 0.38, where loadfile's index argument sits before options.
     bool loadfile_has_index_ = false;
     std::string video_block_reason_;
@@ -158,15 +192,22 @@ private:
     int render_count_ = 0;
     std::string media_title_;
     std::string media_path_;
+    // Latest observed path, including a load that has not reached FILE_LOADED.
+    std::string observed_path_;
     // Path passed to the in-flight loadfile. Not shown as the open file, and
     // not eligible for Open Recent, until FILE_LOADED.
     std::string requested_path_;
+    // Paths passed to loadfile, in order, for END_FILE when the playlist
+    // property has not caught up yet.
+    std::vector<std::string> queued_paths_;
+    std::vector<std::pair<int64_t, std::string>> playlist_files_;
     // Space during a load that has not reached FILE_LOADED yet.
     LoadPause load_pause_;
     // playlist_entry_id -> path, captured at START_FILE.
     PlaylistPathTable entry_paths_;
     // External subtitles to put back if a restart had to reload the file.
     std::vector<ExternalSub> restore_subs_;
+    std::vector<ExternalSub> cached_external_subs_;
     int loaded_serial_ = 0;
     std::vector<Track> audio_;
     std::vector<Track> subs_;
@@ -183,4 +224,7 @@ private:
     bool render_logged_ = false;
     bool frame_logged_ = false;
     bool render_error_logged_ = false;
+
+    uint64_t next_reply_ = 1;
+    std::unordered_map<uint64_t, AsyncReply> replies_;
 };

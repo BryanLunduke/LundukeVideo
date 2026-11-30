@@ -123,6 +123,20 @@ inline bool is_stale_data_dir_name(const std::string &name) {
     return true;
 }
 
+// True when another live process holds the fallback lock. Stale cleanup
+// leaves that directory alone.
+inline bool data_dir_in_use(const std::string &path) {
+    const std::string lock_path = path + "/.lock";
+    const int fd = open(lock_path.c_str(), O_RDWR);
+    if (fd < 0)
+        return false;
+    const int rc = flock(fd, LOCK_EX | LOCK_NB);
+    if (rc == 0)
+        flock(fd, LOCK_UN);
+    close(fd);
+    return rc != 0;
+}
+
 inline void remove_stale_data_dirs() {
     DIR *dir = opendir("/tmp");
     if (!dir)
@@ -130,9 +144,62 @@ inline void remove_stale_data_dirs() {
     while (dirent *ent = readdir(dir)) {
         if (!is_stale_data_dir_name(ent->d_name))
             continue;
-        remove_data_dir_if_ours(std::string("/tmp/") + ent->d_name);
+        const std::string path = std::string("/tmp/") + ent->d_name;
+        if (data_dir_in_use(path))
+            continue;
+        remove_data_dir_if_ours(path);
     }
     closedir(dir);
+}
+
+// Owner is us, it is a real directory (not a symlink), and the mode is 0700.
+inline bool fallback_dir_is_safe(const std::string &path) {
+    struct stat st {};
+    if (lstat(path.c_str(), &st) != 0)
+        return false;
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode))
+        return false;
+    if (st.st_uid != getuid())
+        return false;
+    return (st.st_mode & 0777) == 0700;
+}
+
+inline bool tighten_fallback_mode(const std::string &path) {
+    if (chmod(path.c_str(), 0700) != 0)
+        return false;
+    return fallback_dir_is_safe(path);
+}
+
+inline std::string make_private_fallback_dir() {
+    gchar *made = g_dir_make_tmp("lunduke-video-data-XXXXXX", nullptr);
+    if (!made)
+        return {};
+    std::string path = made;
+    g_free(made);
+    if (!fallback_dir_is_safe(path) && !tighten_fallback_mode(path))
+        return {};
+    return path;
+}
+
+// The predictable per-user directory is used only when we own it and it is
+// mode 0700 (chmod if we own a looser directory). A symlink or another
+// user's directory is left untouched and a new private directory is created.
+inline std::string claim_fallback_dir() {
+    const std::string preferred = fallback_user_data_dir();
+    struct stat st {};
+    if (lstat(preferred.c_str(), &st) != 0) {
+        if (g_mkdir(preferred.c_str(), 0700) == 0 &&
+            (fallback_dir_is_safe(preferred) || tighten_fallback_mode(preferred)))
+            return preferred;
+        if (fallback_dir_is_safe(preferred))
+            return preferred;
+        return make_private_fallback_dir();
+    }
+    if (S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode) && st.st_uid == getuid()) {
+        if (fallback_dir_is_safe(preferred) || tighten_fallback_mode(preferred))
+            return preferred;
+    }
+    return make_private_fallback_dir();
 }
 
 // Drop the fallback when this process is the last one using it. A shared
@@ -169,8 +236,8 @@ inline bool prepare_user_data_dir() {
     if (directory_creatable(dir))
         return true;
     remove_stale_data_dirs();
-    const std::string fallback = fallback_user_data_dir();
-    if (g_mkdir_with_parents(fallback.c_str(), 0700) != 0 && !directory_creatable(fallback))
+    const std::string fallback = claim_fallback_dir();
+    if (fallback.empty() || !fallback_dir_is_safe(fallback))
         return false;
     const std::string lock_path = fallback + "/.lock";
     if (fallback_lock_fd() < 0) {

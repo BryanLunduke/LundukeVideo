@@ -34,10 +34,9 @@ int main() {
     LaunchRequest many = parse({"/tmp/a.mp4", "b.webm", "https://example.com/c.mkv"});
     expect(many.items.size() == 3, "three items");
     expect(many.items[1] == "b.webm" && many.items[2] == "https://example.com/c.mkv", "order kept");
-    expect(is_http_url(many.items[2]) && !is_http_url(many.items[0]), "http detect");
-    expect(is_http_url("http://example.com/a"), "http scheme");
-    expect(!is_http_url("file:///tmp/a"), "file uri is not http");
-    expect(!is_http_url("httpx://nope"), "not a prefix match");
+    expect(looks_like_uri(many.items[2]) && !looks_like_uri(many.items[0]), "uri detect");
+    expect(looks_like_uri("http://example.com/a"), "http scheme");
+    expect(looks_like_uri("file:///tmp/a"), "file uri");
     expect(looks_like_uri("sftp://host/dir/a.mkv"), "sftp uri");
     expect(looks_like_uri("smb://server/share/a.mp4"), "smb uri");
     expect(looks_like_uri("file:///tmp/a.mp4"), "file uri");
@@ -87,7 +86,7 @@ int main() {
 
     LaunchRequest files = parse({"a.mp4", "b.mkv", "https://example.com/c.webm", "subdir"});
     expect(files.items.size() == 4, "multiple files and a url");
-    expect(is_http_url(files.items[2]), "url kept");
+    expect(looks_like_uri(files.items[2]), "url kept");
     expect(files.items[3] == "subdir", "directory is left for open to reject");
 
     const std::string help_text = launch_help_text();
@@ -99,6 +98,13 @@ int main() {
     expect(help_text.find("Other GTK options are not applied") != std::string::npos,
            "help does not claim every GTK option");
     expect(help_text.find("GTK options such as") == std::string::npos, "old GTK claim is gone");
+    expect(help_text.find("separate window") != std::string::npos, "help says display starts another window");
+    expect(help_text.find("Double-click") != std::string::npos, "help mentions double-click");
+    expect(help_text.find("Right-click") != std::string::npos, "help mentions right-click");
+    expect(launch_separate_instance(":1", nullptr), "display starts a separate instance");
+    expect(launch_separate_instance("", "1"), "test env starts a separate instance");
+    expect(!launch_separate_instance("", nullptr), "a plain launch stays single-instance");
+    expect(!launch_separate_instance("", "0"), "zero does not force a separate instance");
 
     if (failures) {
         std::cerr << failures << " failure(s)\n";

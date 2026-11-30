@@ -7,6 +7,7 @@
 
 #include <glib.h>
 
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -62,6 +63,9 @@ static Result run_process(const std::string &bin, const std::vector<std::string>
         }
         if (display)
             setenv("DISPLAY", display, 1);
+        // A window that is already open on this session must not answer the
+        // test, and must not have its data directory removed below.
+        setenv("LUNDUKE_VIDEO_NON_UNIQUE", "1", 1);
         std::vector<char *> argv;
         argv.push_back(const_cast<char *>(bin.c_str()));
         for (const auto &arg : args)
@@ -162,9 +166,20 @@ int main(int argc, char **argv) {
                 std::cerr << ro.err << "\n";
             chmod(home, 0755);
             remove_test_tree(home);
-            // A kill skips atexit. The per-user fallback is reused, not leaked
-            // as a new directory, and this test removes it afterwards.
-            remove_test_tree(std::string("/tmp/lunduke-video-data-") + std::to_string(getuid()));
+            // A kill skips atexit. Remove the per-user fallback only when no
+            // live process holds its lock. A running player may be using it.
+            const std::string fallback = std::string("/tmp/lunduke-video-data-") + std::to_string(getuid());
+            const std::string lock_path = fallback + "/.lock";
+            const int lock_fd = open(lock_path.c_str(), O_RDWR);
+            if (lock_fd < 0) {
+                remove_test_tree(fallback);
+            } else if (flock(lock_fd, LOCK_EX | LOCK_NB) == 0) {
+                remove_test_tree(fallback);
+                close(lock_fd);
+            } else {
+                std::cout << "fallback directory is in use; left in place\n";
+                close(lock_fd);
+            }
             g_free(home);
         }
     } else {

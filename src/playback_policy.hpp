@@ -15,12 +15,15 @@ struct MpOption {
 };
 
 // Bilinear avoids mpv's default high-quality scaler path, which paints black
-// or 1-bit noise on llvmpipe.
+// or 1-bit noise on llvmpipe. Applied only for a software renderer.
 inline constexpr MpOption kBilinearScalers[] = {
     {"scale", "bilinear"},
     {"cscale", "bilinear"},
     {"dscale", "bilinear"},
 };
+
+// Enough threads for 1080p without the default (one per core) frame pool.
+inline constexpr const char *kDecoderThreads = "4";
 
 // Builtin scripts still load when load-scripts=no. Names match mpv 0.40
 // (Debian trixie). Older libmpv may not know every load-* switch (0.37 has
@@ -36,7 +39,9 @@ inline constexpr MpOption kBuiltinScriptDisables[] = {
     {"load-auto-profiles", "no"},
 };
 
-inline constexpr unsigned kRenderWatchdogMs = 250;
+// One retry after a frame update that could not be drawn (unmapped, or not
+// yet realized). No timer runs while frames are being drawn.
+inline constexpr unsigned kRenderRecoveryMs = 250;
 
 // mpv 0.38 made loadfile's third argument a playlist index. "pause=no" in
 // that slot is rejected ("must be an integer") and the file never opens.
@@ -140,6 +145,12 @@ inline bool ascii_contains_ci(const char *haystack, const char *needle) {
 // True when glGetString(GL_RENDERER) names a software rasterizer.
 inline bool software_gl_renderer(const char *renderer) {
     return ascii_contains_ci(renderer, "llvmpipe") || ascii_contains_ci(renderer, "softpipe");
+}
+
+// Bilinear scaling and gpu-dumb-mode are for software rasterizers. Real GPUs
+// keep mpv's normal scalers.
+inline bool use_software_scalers(const char *renderer) {
+    return software_gl_renderer(renderer);
 }
 
 inline const char *absolute_seek_mode(bool dragging) {
@@ -309,8 +320,24 @@ inline bool resume_playback_after_seek(bool eof_reached, bool user_paused) {
     return eof_reached && !user_paused;
 }
 
-inline bool render_watchdog_active(bool have_file, bool paused, bool video_blocked) {
-    return have_file && !paused && !video_blocked;
+// drawable means the GL widget can paint this frame. A recovery timer is
+// armed only when it cannot, so playing does not schedule redraws.
+inline bool render_recovery_needed(bool have_file, bool paused, bool video_blocked, bool drawable) {
+    return have_file && !paused && !video_blocked && !drawable;
+}
+
+// time-pos arrives about once per frame. The controls follow a new second, a
+// seek, or the first sample. A small forward step inside the same second does
+// not redraw the bar. Dragging the bar is handled by the scale itself.
+inline bool playback_ui_tick(bool have_previous, double previous, double position) {
+    if (!have_previous || !std::isfinite(position) || !std::isfinite(previous))
+        return true;
+    const double step = position - previous;
+    const auto sec = static_cast<long long>(std::floor(position));
+    const auto prev_sec = static_cast<long long>(std::floor(previous));
+    if (sec != prev_sec)
+        return true;
+    return step < -0.05 || step > 0.75;
 }
 
 // space and Return are not application accelerators. They apply only when

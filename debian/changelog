@@ -1,3 +1,40 @@
+lunduke-video (1.1.0-5) unstable; urgency=medium
+
+  * R3-M1: Property sets and commands from the GTK thread are asynchronous,
+    and pause, path, playlist, and tracks come from observed mpv properties.
+  * R3-L1: An audio or subtitle radio item changes the track only when it
+    becomes active, so a switch sends one command.
+  * R3-L2: The /tmp data directory is used only when this user owns it and
+    its mode is 0700. Otherwise a new private directory is created.
+  * R3-L3: While a file is opening, the window keeps the requested title and
+    shows Opening instead of the empty screen.
+  * R3-L4: --display starts its own window when one is already open. The
+    command-line test sets LUNDUKE_VIDEO_NON_UNIQUE so a running instance
+    cannot answer it, and it leaves a fallback directory that is in use.
+  * R3-L5: The media-open test calls Gio::init() before URI checks.
+  * R3-L6: debian/rules uses DEB_CFLAGS_MAINT_APPEND and
+    DEB_CXXFLAGS_MAINT_APPEND. xvfb and xauth are <!nocheck>.
+    Standards-Version is 4.7.2.
+  * R3-T1: Remove the unused media label, the http-only helper, and the
+    duplicate path quoter.
+  * R3-T2: Cache the debug flag instead of calling getenv on every frame.
+  * R3-T3: A relative path that exists is opened as a file when its name
+    contains ://.
+  * R3-T4: The manual documents double-click for fullscreen and right-click
+    for the menu.
+  * R3-T5: Video decode is paused while the window is minimized.
+  * R3-T6: The periodic render watchdog is gone. A one-shot retry remains
+    for a frame that could not be drawn.
+  * R3-T7: Bilinear scaling is applied only on a software GL renderer.
+  * O3: Transport controls refresh about once a second. Dragging the seek
+    bar still follows the pointer.
+  * O4: The software decoder is capped at 4 threads.
+  * O5: The Recent menu is built on first open and kept until the recent
+    list changes. Non-media entries are skipped before exists() runs.
+  * O6: A file added to Recent is checked asynchronously.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 18:40:00 +0000
+
 lunduke-video (1.1.0-4) unstable; urgency=medium
 
   * Seek to the start when Space is pressed at the end of a file, so an

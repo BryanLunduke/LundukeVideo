@@ -97,11 +97,21 @@ static void test_keys() {
 }
 
 static void test_watchdog_and_chrome() {
-    expect(kRenderWatchdogMs == 250, "watchdog interval");
-    expect(render_watchdog_active(true, false, false), "watchdog while playing");
-    expect(!render_watchdog_active(true, true, false), "no watchdog while paused");
-    expect(!render_watchdog_active(false, false, false), "no watchdog without a file");
-    expect(!render_watchdog_active(true, false, true), "no watchdog without GL");
+    expect(kRenderRecoveryMs == 250, "recovery delay");
+    expect(render_recovery_needed(true, false, false, false), "retry when a frame cannot be drawn");
+    expect(!render_recovery_needed(true, false, false, true), "no timer while frames are drawn");
+    expect(!render_recovery_needed(true, true, false, false), "no retry while paused");
+    expect(!render_recovery_needed(false, false, false, false), "no retry without a file");
+    expect(!render_recovery_needed(true, false, true, false), "no retry without GL");
+    expect(!playback_ui_tick(true, 1.10, 1.20), "same second does not refresh");
+    expect(playback_ui_tick(true, 1.90, 2.01), "a new second refreshes");
+    expect(playback_ui_tick(true, 5.00, 9.00), "a seek refreshes");
+    expect(playback_ui_tick(true, 5.00, 4.00), "a backward seek refreshes");
+    expect(playback_ui_tick(false, 0, 0.03), "the first sample refreshes");
+    expect(use_software_scalers("llvmpipe (LLVM 15.0.7, 256 bits)"), "bilinear on llvmpipe");
+    expect(!use_software_scalers("AMD Radeon RX 6800 (radeonsi, navi21, LLVM 15.0.7)"),
+           "hardware keeps the normal scalers");
+    expect(std::strcmp(kDecoderThreads, "4") == 0, "decoder thread cap");
 
     TransportChrome state;
     TransportChromeUpdate update = plan_transport_chrome(state, true, false);
@@ -290,6 +300,7 @@ static void test_mpv_accepts_options() {
     expect(mpv_set_option_string(mpv, "idle", "yes") >= 0, "idle");
     expect(mpv_set_option_string(mpv, "terminal", "no") >= 0, "terminal");
     expect(mpv_set_option_string(mpv, "audio-fallback-to-null", "yes") >= 0, "audio fallback");
+    expect(mpv_set_option_string(mpv, "vd-lavc-threads", kDecoderThreads) >= 0, "decoder threads");
 
     const int init = mpv_initialize(mpv);
     if (init < 0)
