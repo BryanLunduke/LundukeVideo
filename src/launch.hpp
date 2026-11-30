@@ -19,6 +19,44 @@ inline bool is_http_url(const std::string &text) {
     return text.compare(0, 7, "http://") == 0 || text.compare(0, 8, "https://") == 0;
 }
 
+// scheme:// including file, http, sftp, and smb.
+inline bool looks_like_uri(const std::string &text) {
+    const auto scheme = text.find("://");
+    if (scheme == std::string::npos || scheme == 0)
+        return false;
+    for (std::size_t i = 0; i < scheme; ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                        c == '+' || c == '-' || c == '.';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+// GTK and GApplication options. They are not files and not errors.
+inline bool launcher_passthrough_option(const char *arg, bool &takes_value) {
+    takes_value = false;
+    if (!arg)
+        return false;
+    const char *with_value[] = {"--display", "--gdk-debug", "--gtk-debug", "--gtk-module", "--name", "--class"};
+    for (const char *known : with_value) {
+        if (std::strcmp(arg, known) == 0) {
+            takes_value = true;
+            return true;
+        }
+        const std::string prefix = std::string(known) + "=";
+        if (std::strncmp(arg, prefix.c_str(), prefix.size()) == 0)
+            return true;
+    }
+    const char *flags[] = {"--sync", "--g-fatal-warnings", "--gapplication-service"};
+    for (const char *known : flags) {
+        if (std::strcmp(arg, known) == 0)
+            return true;
+    }
+    return false;
+}
+
 inline LaunchRequest parse_launch_args(int argc, char **argv) {
     LaunchRequest request;
     bool positional = false;
@@ -39,6 +77,12 @@ inline LaunchRequest parse_launch_args(int argc, char **argv) {
             return request;
         }
         if (!positional && arg[0] == '-') {
+            bool takes_value = false;
+            if (launcher_passthrough_option(arg, takes_value)) {
+                if (takes_value && i + 1 < argc && argv[i + 1] && argv[i + 1][0] != '-')
+                    ++i;
+                continue;
+            }
             request.unknown.emplace_back(arg);
             continue;
         }
@@ -54,7 +98,8 @@ inline const char *launch_help_text() {
         "Play video and audio. With more than one FILE, the first plays and\n"
         "the rest are queued. Next and Previous move through that playlist.\n"
         "\n"
-        "FILE may be a path, a file:// URI, or an http:// or https:// URL.\n"
+        "FILE may be a path or a URI (file, http, https, sftp, smb).\n"
+        "An unknown option prints this help and exits.\n"
         "\n"
         "Options:\n"
         "  -h, --help     Show this help and exit\n"

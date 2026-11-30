@@ -422,33 +422,58 @@ struct ResolvedMedia {
     std::string error;
 };
 
+std::string play_failure(const std::string &name, const std::string &reason) {
+    return "Could not play \"" + name + "\": " + reason + ".";
+}
+
+// file://, sftp://, and smb:// often have a local gvfs FUSE path. http(s)
+// and unmounted network URIs are handed to mpv as-is.
+bool local_path_for_uri(const std::string &uri, std::string &path) {
+    path.clear();
+    try {
+        auto file = Gio::File::create_for_uri(uri);
+        path = file->get_path();
+    } catch (const Glib::Error &) {
+        path.clear();
+    }
+    return !path.empty() && Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR);
+}
+
 ResolvedMedia resolve_media(const std::string &input, const std::string &cwd) {
     ResolvedMedia out;
     if (input.empty()) {
-        out.error = "Could not open an empty location.";
+        out.error = play_failure("file", "empty location");
         return out;
     }
-    if (is_http_url(input)) {
+    if (looks_like_uri(input)) {
+        std::string path;
+        if (local_path_for_uri(input, path)) {
+            out.ok = true;
+            out.target = path;
+            out.local_path = path;
+            return out;
+        }
+        if (input.compare(0, 7, "file://") == 0) {
+            const std::string name = path.empty() ? input : path;
+            const std::string reason =
+                path.empty() || !Glib::file_test(path, Glib::FILE_TEST_EXISTS) ? "file does not exist"
+                                                                               : "not a file";
+            out.error = play_failure(name, reason);
+            return out;
+        }
         out.ok = true;
         out.target = input;
         return out;
     }
     std::string path = input;
-    if (path.compare(0, 7, "file://") == 0) {
-        try {
-            path = Gio::File::create_for_uri(path)->get_path();
-        } catch (const Glib::Error &) {
-            path.clear();
-        }
-        if (path.empty()) {
-            out.error = "Could not open " + input + ".";
-            return out;
-        }
-    }
     if (!Glib::path_is_absolute(path))
         path = Glib::build_filename(cwd.empty() ? Glib::get_current_dir() : cwd, path);
+    if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS)) {
+        out.error = play_failure(path, "file does not exist");
+        return out;
+    }
     if (!Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR)) {
-        out.error = path + " is not a file.";
+        out.error = play_failure(path, "not a file");
         return out;
     }
     out.ok = true;
@@ -518,7 +543,6 @@ void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::
     }
 
     std::vector<std::string> targets;
-    std::vector<std::string> locals;
     for (const std::string &input : inputs) {
         const ResolvedMedia media = resolve_media(input, cwd);
         if (!media.ok) {
@@ -527,23 +551,19 @@ void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::
             continue;
         }
         targets.push_back(media.target);
-        if (!media.local_path.empty())
-            locals.push_back(media.local_path);
     }
     if (targets.empty())
         return;
 
     opened_path_ = targets.front();
-    const bool remote = is_http_url(opened_path_);
+    const bool remote = looks_like_uri(opened_path_);
     const auto base = remote ? opened_path_ : Glib::path_get_basename(opened_path_);
     set_title(base + " — Lunduke Video");
     chip_label_.set_text(base);
     audio_title_.set_text(base);
     shown_base_ = base;
-    // Every local file that was opened, including ones still queued behind
-    // the file that is already playing.
-    for (const std::string &local : locals)
-        remember_recent(local);
+    // Recent is updated from the file-loaded event, not from the request.
+    // A corrupt or missing file must not be listed.
     player_.load_playlist(targets);
     present();
 }
@@ -561,7 +581,7 @@ void MainWindow::on_player_state() {
             path = opened_path_;
         if (!path.empty()) {
             opened_path_ = path;
-            const bool remote = is_http_url(path);
+            const bool remote = looks_like_uri(path);
             const auto base = remote ? path : Glib::path_get_basename(path);
             if (base != shown_base_) {
                 shown_base_ = base;
@@ -569,8 +589,10 @@ void MainWindow::on_player_state() {
                 chip_label_.set_text(base);
                 audio_title_.set_text(base);
             }
-            if (!remote)
+            if (!remote && player_.loaded_serial() != remembered_serial_) {
+                remembered_serial_ = player_.loaded_serial();
                 remember_recent(path);
+            }
         } else if (!player_.media_title().empty() && player_.media_title() != shown_base_) {
             shown_base_ = player_.media_title();
             set_title(player_.media_title() + " — Lunduke Video");
@@ -747,7 +769,7 @@ bool MainWindow::on_chrome_crossing(GdkEventCrossing *event, bool entering) {
 }
 
 void MainWindow::choose_file() {
-    Gtk::FileChooserDialog dialog(*this, "Open Video", Gtk::FILE_CHOOSER_ACTION_OPEN);
+    Gtk::FileChooserDialog dialog(*this, "Open Media File", Gtk::FILE_CHOOSER_ACTION_OPEN);
     dialog.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
     dialog.add_button("_Open", Gtk::RESPONSE_ACCEPT);
     dialog.set_default_response(Gtk::RESPONSE_ACCEPT);
@@ -1011,7 +1033,10 @@ void MainWindow::show_error(const std::string &message, bool already_logged) {
 }
 
 void MainWindow::remember_recent(const std::string &path) {
-    if (path.empty() || path == last_recent_path_ || is_http_url(path))
+    // Only a real local path. Called after mpv reports the file loaded.
+    if (path.empty() || path == last_recent_path_ || looks_like_uri(path))
+        return;
+    if (!Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR))
         return;
     try {
         const auto uri = Glib::filename_to_uri(path);

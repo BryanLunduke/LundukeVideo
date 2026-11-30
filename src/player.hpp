@@ -79,6 +79,9 @@ public:
     double volume() const { return volume_; }
     const std::string &media_title() const { return media_title_; }
     const std::string &media_path() const { return media_path_; }
+    // Increases once per successful FILE_LOADED. Open Recent uses this so a
+    // failed open cannot be recorded.
+    int loaded_serial() const { return loaded_serial_; }
     const std::vector<Track> &audio_tracks() const { return audio_; }
     const std::vector<Track> &subtitle_tracks() const { return subs_; }
 
@@ -104,6 +107,7 @@ private:
     void observe(const char *name, int format);
     bool can_control() const;
     void playlist_step(bool next);
+    int command_loadfile(const char *path, const char *flags, const char *options);
     std::string media_label() const;
 
     static void wakeup_thunk(void *data);
@@ -125,6 +129,8 @@ private:
     bool muted_ = false;
     bool video_blocked_ = false;
     bool shutdown_seen_ = false;
+    // True on libmpv >= 0.38, where loadfile's index argument sits before options.
+    bool loadfile_has_index_ = false;
     std::string video_block_reason_;
     double position_ = 0;
     double duration_ = 0;
@@ -136,6 +142,10 @@ private:
     int render_count_ = 0;
     std::string media_title_;
     std::string media_path_;
+    // Path passed to the in-flight loadfile. Not shown as the open file, and
+    // not eligible for Open Recent, until FILE_LOADED.
+    std::string requested_path_;
+    int loaded_serial_ = 0;
     std::vector<Track> audio_;
     std::vector<Track> subs_;
 

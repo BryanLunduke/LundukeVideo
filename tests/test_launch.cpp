@@ -38,6 +38,10 @@ int main() {
     expect(is_http_url("http://example.com/a"), "http scheme");
     expect(!is_http_url("file:///tmp/a"), "file uri is not http");
     expect(!is_http_url("httpx://nope"), "not a prefix match");
+    expect(looks_like_uri("sftp://host/dir/a.mkv"), "sftp uri");
+    expect(looks_like_uri("smb://server/share/a.mp4"), "smb uri");
+    expect(looks_like_uri("file:///tmp/a.mp4"), "file uri");
+    expect(!looks_like_uri("/tmp/a.mp4"), "plain path");
 
     LaunchRequest help = parse({"--help", "/tmp/a.mp4"});
     expect(help.help && help.items.empty(), "help wins and skips files");
@@ -54,6 +58,10 @@ int main() {
     expect(!unknown.help && unknown.unknown.size() == 2, "unknown options");
     expect(unknown.unknown[0] == "--bogus" && unknown.unknown[1] == "-z", "unknown text");
     expect(unknown.items.size() == 1 && unknown.items[0] == "clip.mp4", "file after unknown option");
+
+    LaunchRequest display = parse({"--display", ":1", "clip.mp4"});
+    expect(display.unknown.empty() && display.items.size() == 1 && display.items[0] == "clip.mp4",
+           "gtk display is not a file");
 
     const std::string help_text = launch_help_text();
     expect(help_text.find("--help") != std::string::npos, "help mentions --help");

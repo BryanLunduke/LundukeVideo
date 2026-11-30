@@ -47,7 +47,6 @@ void App::on_startup() {
     }
 
     install_icon();
-    ensure_window();
     install_accels();
 }
 
@@ -92,8 +91,12 @@ int App::on_command_line(const Glib::RefPtr<Gio::ApplicationCommandLine> &comman
         command_line->print(std::string("lunduke-video ") + LUNDUKE_VIDEO_VERSION + "\n");
         return 0;
     }
-    for (const std::string &option : request.unknown)
-        lv_log("lunduke-video: unknown option %s\n", option.c_str());
+    if (!request.unknown.empty()) {
+        const std::string text = "lunduke-video: unknown option " + request.unknown.front() + "\n\n" +
+                                 launch_help_text();
+        command_line->printerr(text);
+        return 1;
+    }
 
     ensure_window();
     window_->present();

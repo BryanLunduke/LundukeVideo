@@ -110,6 +110,29 @@ static void test_watchdog_and_chrome() {
     expect(!take_overlay_label_update(true, dirty, false), "same time is not rewritten");
 }
 
+static void test_loadfile_shape() {
+    expect(!loadfile_takes_index(nullptr), "null version");
+    expect(!loadfile_takes_index("mpv 0.37.0"), "0.37 has no index");
+    expect(loadfile_takes_index("mpv 0.38.0"), "0.38 gained the index");
+    expect(loadfile_takes_index("mpv 0.40.0"), "0.40 uses the index");
+
+    const LoadfileCommand modern = make_loadfile(true, "clip.mp4", "replace", "pause=no");
+    expect(std::strcmp(modern.args[0], "loadfile") == 0, "command name");
+    expect(std::strcmp(modern.args[2], "replace") == 0, "replace flag");
+    expect(std::strcmp(modern.args[3], "-1") == 0, "index before options");
+    expect(std::strcmp(modern.args[4], "pause=no") == 0, "pause option after index");
+    expect(modern.args[5] == nullptr, "modern terminator");
+
+    const LoadfileCommand legacy = make_loadfile(false, "clip.mp4", "replace", "pause=no");
+    expect(std::strcmp(legacy.args[3], "pause=no") == 0, "0.37 options slot");
+    expect(legacy.args[4] == nullptr, "legacy terminator");
+
+    const LoadfileCommand queued = make_loadfile(true, "next.mp4", "append", nullptr);
+    expect(std::strcmp(queued.args[2], "append") == 0, "append flag");
+    expect(std::strcmp(queued.args[3], "-1") == 0, "append index");
+    expect(queued.args[4] == nullptr, "append terminator");
+}
+
 static void test_option_names() {
     constexpr std::size_t scaler_count = sizeof kBilinearScalers / sizeof kBilinearScalers[0];
     constexpr std::size_t script_count = sizeof kBuiltinScriptDisables / sizeof kBuiltinScriptDisables[0];
@@ -179,6 +202,7 @@ int main() {
     test_seek_and_eof();
     test_keys();
     test_watchdog_and_chrome();
+    test_loadfile_shape();
     test_option_names();
     test_mpv_accepts_options();
     if (failures) {

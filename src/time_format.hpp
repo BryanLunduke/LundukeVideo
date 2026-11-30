@@ -19,6 +19,10 @@ inline std::string format_time(double seconds) {
     const std::int64_t total = static_cast<std::int64_t>(seconds + 0.5);
     if (total <= 0)
         return "0:00";
+    // 99:59:59. Longer values are corrupt durations, not a clock.
+    constexpr std::int64_t kMaxClock = 99 * 3600 + 59 * 60 + 59;
+    if (total > kMaxClock)
+        return "--:--";
     const std::int64_t hours = total / 3600;
     const std::int64_t minutes = (total % 3600) / 60;
     const std::int64_t secs = total % 60;

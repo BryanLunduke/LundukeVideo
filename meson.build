@@ -60,6 +60,14 @@ test_launch = executable(
 )
 test('launch', test_launch)
 
+test_load = executable(
+  'test_loadfile',
+  files('tests/test_loadfile.cpp'),
+  dependencies: [mpv_dep],
+  install: false,
+)
+test('loadfile', test_load)
+
 test(
   'no_qt',
   find_program('tests/no_qt.sh'),

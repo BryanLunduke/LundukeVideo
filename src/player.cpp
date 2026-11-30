@@ -118,15 +118,11 @@ void Player::observe(const char *name, int format) {
 
 std::string Player::media_label() const {
     if (media_path_.empty())
-        return "that file";
+        return "\"file\"";
     return quote_path(media_path_);
 }
 
 void Player::create_core() {
-    // Probes write to the real stderr and ignore msg-level. Keep them, and
-    // our own messages, apart unless this is a debug run.
-    silence_library_stderr();
-
     // GTK init may have called setlocale(LC_ALL, ""). mpv refuses to start
     // unless numeric parsing uses a dot as the decimal separator.
     std::setlocale(LC_NUMERIC, "C");
@@ -182,6 +178,12 @@ void Player::create_core() {
         log_mpv(mpv_request_log_messages(mpv, "v"), "log messages");
     else
         log_mpv(mpv_request_log_messages(mpv, "no"), "log messages");
+
+    char *version = nullptr;
+    if (mpv_get_property(mpv, "mpv-version", MPV_FORMAT_STRING, &version) >= 0 && version) {
+        loadfile_has_index_ = loadfile_takes_index(version);
+        mpv_free(version);
+    }
 
     observe("time-pos", MPV_FORMAT_DOUBLE);
     observe("duration", MPV_FORMAT_DOUBLE);
@@ -372,6 +374,24 @@ void Player::sync_pause_property() {
     eof_ = false;
 }
 
+int Player::command_loadfile(const char *path, const char *flags, const char *options) {
+    if (!can_control())
+        return -1;
+    // Prefer the shape this libmpv documents. If that was guessed wrong, the
+    // other shape is tried once. A wrong shape fails before the file opens.
+    LoadfileCommand primary = make_loadfile(loadfile_has_index_, path, flags, options);
+    int err = mpv_command(static_cast<mpv_handle *>(mpv_), primary.args);
+    if (err >= 0)
+        return err;
+    LoadfileCommand alternate = make_loadfile(!loadfile_has_index_, path, flags, options);
+    const int retry = mpv_command(static_cast<mpv_handle *>(mpv_), alternate.args);
+    if (retry >= 0) {
+        loadfile_has_index_ = !loadfile_has_index_;
+        return retry;
+    }
+    return err;
+}
+
 bool Player::load_file(const std::string &path) {
     if (!can_control())
         return false;
@@ -379,16 +399,17 @@ bool Player::load_file(const std::string &path) {
         note_error(video_block_reason_.empty() ? "OpenGL is not available." : video_block_reason_);
         return false;
     }
-    media_path_ = path;
+    requested_path_ = path;
     // A paused or finished file leaves pause=yes. loadfile keeps that, so the
     // new file sits at 0:00. pause=no is part of the load, and the UI reads
     // the pause property instead of assuming playback started.
     has_video_ = true;
     position_ = 0;
-    const char *cmd[] = {"loadfile", path.c_str(), "replace", "pause=no", nullptr};
-    const int err = mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    // 0.38+: {"loadfile", path, "replace", "-1", "pause=no"}. The index has
+    // to be there or libmpv parses "pause=no" as the index and opens nothing.
+    const int err = command_loadfile(path.c_str(), "replace", "pause=no");
     if (err < 0) {
-        note_error("Could not open " + quote_path(path) + ". " + mpv_error_string(err));
+        note_error("Could not play " + quote_path(path) + ": " + mpv_error_string(err) + ".");
         return false;
     }
     sync_pause_property();
@@ -403,10 +424,9 @@ void Player::load_playlist(const std::vector<std::string> &paths) {
     for (std::size_t i = 1; i < paths.size(); ++i) {
         if (!can_control())
             return;
-        const char *cmd[] = {"loadfile", paths[i].c_str(), "append", nullptr};
-        const int err = mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+        const int err = command_loadfile(paths[i].c_str(), "append", nullptr);
         if (err < 0)
-            note_error("Could not queue " + quote_path(paths[i]) + ". " + mpv_error_string(err));
+            note_error("Could not queue " + quote_path(paths[i]) + ": " + mpv_error_string(err) + ".");
     }
 }
 
@@ -416,7 +436,7 @@ void Player::load_subtitle(const std::string &path) {
     const char *cmd[] = {"sub-add", path.c_str(), "select", nullptr};
     const int err = mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
     if (err < 0)
-        note_error("Could not load subtitles " + quote_path(path) + ". " + mpv_error_string(err));
+        note_error("Could not load subtitles " + quote_path(path) + ": " + mpv_error_string(err) + ".");
 }
 
 void Player::playlist_step(bool next) {
@@ -628,8 +648,11 @@ void Player::handle_event(void *raw) {
             const char *text = *static_cast<char **>(prop->data);
             media_title_ = text ? text : "";
         } else if (name == "path" && prop->format == MPV_FORMAT_STRING && prop->data) {
-            const char *text = *static_cast<char **>(prop->data);
-            media_path_ = text ? text : "";
+            // Ignore the path of a load that has not succeeded yet.
+            if (requested_path_.empty()) {
+                const char *text = *static_cast<char **>(prop->data);
+                media_path_ = text ? text : "";
+            }
         } else if (name == "playlist-count" && prop->format == MPV_FORMAT_INT64 && prop->data) {
             playlist_count_ = static_cast<int>(*static_cast<int64_t *>(prop->data));
         } else if (name == "track-list")
@@ -650,7 +673,11 @@ void Player::handle_event(void *raw) {
             if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "path", MPV_FORMAT_STRING, &path) >= 0 && path) {
                 media_path_ = path;
                 mpv_free(path);
+            } else if (!requested_path_.empty()) {
+                media_path_ = requested_path_;
             }
+            requested_path_.clear();
+            ++loaded_serial_;
             int64_t count = playlist_count_;
             if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "playlist-count", MPV_FORMAT_INT64, &count) >= 0)
                 playlist_count_ = static_cast<int>(count);
@@ -661,10 +688,11 @@ void Player::handle_event(void *raw) {
         auto *end = static_cast<mpv_event_end_file *>(ev->data);
         if (end && end->reason == MPV_END_FILE_REASON_ERROR) {
             has_file_ = false;
-            std::string message = "Could not play " + media_label() + ".";
-            if (end->error < 0)
-                message += std::string(" ") + mpv_error_string(end->error);
-            note_error(message);
+            const std::string failed = !requested_path_.empty() ? requested_path_ : media_path_;
+            requested_path_.clear();
+            const std::string label = failed.empty() ? std::string("\"file\"") : quote_path(failed);
+            const char *reason = end->error < 0 ? mpv_error_string(end->error) : "failed";
+            note_error("Could not play " + label + ": " + reason + ".");
         }
         break;
     }

@@ -135,6 +135,7 @@ private:
 
     std::string opened_path_;
     std::string last_recent_path_;
+    int remembered_serial_ = 0;
     std::string shown_base_;
     bool have_file_ = false;
     bool fullscreen_ = false;

@@ -19,7 +19,18 @@ in the menu, or Page Down and Page Up, move through that playlist.
 .PP
 A
 .I FILE
-may be a path, a file:// URI, or an http:// or https:// URL.
+may be a path or a URI.
+.B file://
+URIs and gvfs paths for
+.B sftp://
+and
+.B smb://
+are opened as local files when a path is available. Other URIs, including
+.B http://
+and
+.BR https:// ,
+are passed to libmpv.
+An unknown option prints the usage text and exits with status 1, without a window.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help

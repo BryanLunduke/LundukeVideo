@@ -6,6 +6,8 @@ lunduke-video (1.1.0-2) unstable; urgency=medium
     audio-only playback, errors, and the window class.
   * Debian package fixes: quilt source, man page, metainfo dates, no
     build-directory paths in the binary.
+  * libmpv 0.40 loadfile index, recent files only after a successful open,
+    network-share URIs, and quieter stderr that still shows real warnings.
 
  -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 03:30:00 +0000
 

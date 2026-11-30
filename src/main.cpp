@@ -27,6 +27,11 @@ int main(int argc, char **argv) {
         std::printf("lunduke-video %s\n", LUNDUKE_VIDEO_VERSION);
         return 0;
     }
+    if (!request.unknown.empty()) {
+        std::fprintf(stderr, "lunduke-video: unknown option %s\n\n%s", request.unknown.front().c_str(),
+                     launch_help_text());
+        return 1;
+    }
 
     // GDK snapshots the class at gtk_init, and capitalizes argv[0]. Set both
     // before the application runs so WM_CLASS is "lunduke-video".
