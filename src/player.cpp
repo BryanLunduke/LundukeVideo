@@ -271,19 +271,34 @@ bool Player::init_gl(void *x11_display, int pixel_scale) {
     return true;
 }
 
-void Player::apply_software_gl_cheap(bool async_set) {
+void Player::apply_software_gl_cheap(bool async_set, bool include_fbo) {
     if (!can_control())
         return;
     for (const MpOption &option : kSoftwareGlCheap) {
+        const bool fbo = std::strcmp(option.name, "fbo-format") == 0;
+        if (fbo && !include_fbo)
+            continue;
         if (async_set) {
             set_string_async(option.name, option.value);
-            continue;
+        } else {
+            auto *mpv = static_cast<mpv_handle *>(mpv_);
+            const int err = mpv_set_property_string(mpv, option.name, option.value);
+            if (err < 0)
+                lv_log("lunduke-video: %s=%s failed: %s\n", option.name, option.value, mpv_error_string(err));
         }
-        auto *mpv = static_cast<mpv_handle *>(mpv_);
-        const int err = mpv_set_property_string(mpv, option.name, option.value);
-        if (err < 0)
-            lv_log("lunduke-video: %s=%s failed: %s\n", option.name, option.value, mpv_error_string(err));
+        if (fbo)
+            fbo_rgba8_ = true;
     }
+}
+
+void Player::restore_fbo_format(bool async_set) {
+    if (!software_gl_ || !fbo_rgba8_ || !can_control())
+        return;
+    if (async_set)
+        set_string_async("fbo-format", kFboFormatDefault);
+    else
+        mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "fbo-format", kFboFormatDefault);
+    fbo_rgba8_ = false;
 }
 
 void Player::apply_software_gl_workaround() {
@@ -309,7 +324,7 @@ void Player::apply_software_gl_workaround() {
         dumb_mode_ = dumb;
     lv_log("lunduke-video: software GL renderer (%s); gpu-dumb-mode=%s%s\n", text ? text : "unknown", value,
            dumb ? "" : " (video effect; user shaders do not run in dumb mode)");
-    apply_software_gl_cheap(false);
+    apply_software_gl_cheap(false, shaders_wanted_);
 }
 
 void Player::set_pending_shaders(const std::vector<std::string> &paths) {
@@ -340,7 +355,10 @@ void Player::apply_shaders() {
             queue_dumb_mode(true);
             break;
         case EffectGlAction::CheapSettings:
-            apply_software_gl_cheap(true);
+            apply_software_gl_cheap(true, true);
+            break;
+        case EffectGlAction::FboRestore:
+            restore_fbo_format(true);
             break;
         case EffectGlAction::ShadersSet:
         case EffectGlAction::ShadersClear:
@@ -356,11 +374,19 @@ bool Player::take_effect_failure() {
     return failed;
 }
 
+bool Player::take_shader_confirm() {
+    const bool ready = shader_confirm_ready_;
+    shader_confirm_ready_ = false;
+    return ready;
+}
+
 void Player::note_shader_failure(const std::string &why) {
-    if (shader_fallback_)
+    if (shader_fallback_ || warming_ || suppress_shader_logs_)
         return;
     shader_fallback_ = true;
     effect_failure_pending_ = true;
+    shader_confirm_armed_ = false;
+    shader_confirm_ready_ = false;
     std::string text = why;
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
         text.pop_back();
@@ -372,6 +398,7 @@ void Player::note_shader_failure(const std::string &why) {
     // clear from calling back into this function.
     if (render_) {
         push_shaders();
+        restore_fbo_format(true);
         queue_dumb_mode(true);
     }
     signal_state_.emit();
@@ -395,6 +422,7 @@ bool Player::assign_shaders_sync() {
         return false;
     }
     applied_shaders_ = pending_shaders_;
+    shader_confirm_armed_ = true;
     return true;
 }
 
@@ -423,6 +451,122 @@ void Player::push_shaders() {
         applied_shaders_ = pending_shaders_;
     else if (!shader_fallback_)
         note_shader_failure("could not set glsl-shaders");
+}
+
+bool Player::shader_path_warmed(const std::string &path) const {
+    for (const std::string &known : warmed_shaders_) {
+        if (known == path)
+            return true;
+    }
+    return false;
+}
+
+void Player::set_shader_sync(const std::string &path) {
+    if (!can_control())
+        return;
+    auto *mpv = static_cast<mpv_handle *>(mpv_);
+    if (path.empty()) {
+        const char *cmd[] = {"change-list", "glsl-shaders", "clr", "", nullptr};
+        mpv_command(mpv, cmd);
+        applied_shaders_.clear();
+        return;
+    }
+    const char *cmd[] = {"change-list", "glsl-shaders", "set", path.c_str(), nullptr};
+    if (mpv_command(mpv, cmd) < 0)
+        mpv_set_property_string(mpv, "glsl-shaders", path.c_str());
+    applied_shaders_.assign(1, path);
+}
+
+void Player::warm_shaders(const std::vector<std::string> &paths, int width_px, int height_px) {
+    if (!render_ || !has_file_ || !can_control() || warming_ || paths.empty() || width_px <= 0 || height_px <= 0)
+        return;
+    std::vector<std::string> todo;
+    for (const std::string &path : paths) {
+        if (!path.empty() && !shader_path_warmed(path))
+            todo.push_back(path);
+    }
+    if (todo.empty())
+        return;
+
+    // libmpv compiles a user shader inside mpv_render_context_render, on this
+    // thread, and the result is for this picture size. A 64x64 compile leaves
+    // a full-size switch cold. Doing it once here, outside the menu handler,
+    // keeps a later switch at this size off the compiler. A second GL context
+    // would not share the compiled program with this one.
+    const bool saved_dumb = dumb_mode_;
+    const bool saved_wanted = shaders_wanted_;
+    const bool saved_fbo = fbo_rgba8_;
+    const std::vector<std::string> saved_applied = applied_shaders_;
+    const std::vector<std::string> saved_pending = pending_shaders_;
+    const bool saved_armed = shader_confirm_armed_;
+
+    GLint previous_fbo = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_fbo);
+    GLuint tex = 0;
+    GLuint fbo = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_px, height_px, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+
+    warming_ = true;
+    auto *ctx = static_cast<mpv_render_context *>(render_);
+    for (const std::string &path : todo) {
+        if (software_gl_) {
+            mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "gpu-dumb-mode", "no");
+            dumb_mode_ = false;
+            apply_software_gl_cheap(false, true);
+        }
+        set_shader_sync(path);
+        mpv_opengl_fbo mpfbo{};
+        mpfbo.fbo = static_cast<int>(fbo);
+        mpfbo.w = width_px;
+        mpfbo.h = height_px;
+        int flip_y = 1;
+        int block = 0;
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_OPENGL_FBO, &mpfbo},
+            {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
+            {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
+            {MPV_RENDER_PARAM_INVALID, nullptr},
+        };
+        if (mpv_render_context_render(ctx, params) >= 0)
+            warmed_shaders_.push_back(path);
+    }
+    warming_ = false;
+
+    if (saved_applied.empty())
+        set_shader_sync({});
+    else
+        set_shader_sync(saved_applied.front());
+    applied_shaders_ = saved_applied;
+    pending_shaders_ = saved_pending;
+    shaders_wanted_ = saved_wanted;
+    shader_confirm_armed_ = saved_armed;
+    if (software_gl_) {
+        auto *mpv = static_cast<mpv_handle *>(mpv_);
+        if (saved_wanted) {
+            mpv_set_property_string(mpv, "gpu-dumb-mode", "no");
+            dumb_mode_ = false;
+            if (saved_fbo)
+                apply_software_gl_cheap(false, true);
+        } else {
+            if (fbo_rgba8_)
+                restore_fbo_format(false);
+            mpv_set_property_string(mpv, "gpu-dumb-mode", saved_dumb ? "yes" : "no");
+            dumb_mode_ = saved_dumb;
+        }
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(previous_fbo));
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+    warmed_w_ = width_px;
+    warmed_h_ = height_px;
+    // The compile errors, if any, are queued until the next wakeup. Ignore
+    // that one drain. A later failure of the shader the user picked is not.
+    suppress_shader_logs_ = true;
 }
 
 void Player::request_redraw() {
@@ -484,6 +628,26 @@ void Player::render(int width_px, int height_px) {
     if (err < 0 && !render_error_logged_) {
         render_error_logged_ = true;
         lv_log("lunduke-video: render: %s\n", mpv_error_string(err));
+    }
+    // A compile is tied to this draw size. A resize misses, so warm again.
+    if (err >= 0 && (width_px != warmed_w_ || height_px != warmed_h_)) {
+        warmed_shaders_.clear();
+        warmed_w_ = width_px;
+        warmed_h_ = height_px;
+        warm_requested_ = false;
+    }
+    if (err >= 0 && !applied_shaders_.empty()) {
+        if (!shader_path_warmed(applied_shaders_.front()))
+            warmed_shaders_.push_back(applied_shaders_.front());
+        if (shader_confirm_armed_ && shaders_wanted_ && !shader_fallback_) {
+            shader_confirm_armed_ = false;
+            shader_confirm_ready_ = true;
+        }
+    }
+    if ((shader_confirm_ready_ || !warm_requested_) && err >= 0 && has_file_) {
+        if (!warm_requested_)
+            warm_requested_ = true;
+        signal_effects_idle_.emit();
     }
     rendered_w_ = width_px;
     rendered_h_ = height_px;
@@ -600,6 +764,8 @@ void Player::on_async_reply(uint64_t id, int err) {
             loadfile_has_index_ = reply.used_index;
         // The new shader is already applied. Draw the current frame once,
         // including when playback is paused.
+        if (reply.what == "glsl-shaders" && !applied_shaders_.empty())
+            shader_confirm_armed_ = true;
         if (reply.what == "glsl-shaders" || reply.what == "gpu-dumb-mode")
             request_redraw();
         return;
@@ -1029,6 +1195,8 @@ void Player::on_mpv_events() {
             break;
         notify = handle_event(ev) || notify;
     }
+    if (suppress_shader_logs_ && !warming_)
+        suppress_shader_logs_ = false;
     if (notify)
         signal_state_.emit();
 }

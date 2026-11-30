@@ -1,3 +1,16 @@
+lunduke-video (1.1.0-10) unstable; urgency=medium
+
+  * L5: After a frame, each effect shader is compiled once while idle, at
+    the picture size. libmpv compiles inside the render call, so the first
+    paint at a new size can still hitch. A later switch at that size does not.
+  * L6: On llvmpipe and softpipe, an effect sets fbo-format to rgba8. None
+    puts it back to auto. Bilinear and the other cheap settings stay.
+  * A Video Effect menu choice or --effect is saved only after the shader
+    has drawn a frame. A missing or broken shader is not written, and the
+    previous saved choice stays.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 22:30:00 +0000
+
 lunduke-video (1.1.0-9) unstable; urgency=medium
 
   * H1: Switching a video effect no longer rebuilds the GL renderer.

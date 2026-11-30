@@ -105,10 +105,10 @@ inline bool software_dumb_mode(bool software_renderer, bool effect_on) {
 }
 
 // Order of the live property updates. Dumb mode goes off before shaders are
-// set, and shaders are cleared before dumb mode goes back on. Cheap settings
-// are applied after dumb mode is off so they replace the expensive defaults
-// that come back with it.
-enum class EffectGlAction { DumbOff, CheapSettings, ShadersSet, ShadersClear, DumbOn };
+// set, and shaders are cleared before dumb mode goes back on. Cheap settings,
+// including the rgba8 framebuffer, are applied after dumb mode is off. None
+// puts the framebuffer format back before dumb mode returns.
+enum class EffectGlAction { DumbOff, CheapSettings, ShadersSet, ShadersClear, FboRestore, DumbOn };
 
 inline void effect_gl_actions(bool software, bool effect_on, std::vector<EffectGlAction> &steps) {
     steps.clear();
@@ -121,8 +121,24 @@ inline void effect_gl_actions(bool software, bool effect_on, std::vector<EffectG
         return;
     }
     steps.push_back(EffectGlAction::ShadersClear);
-    if (software)
+    if (software) {
+        steps.push_back(EffectGlAction::FboRestore);
         steps.push_back(EffectGlAction::DumbOn);
+    }
+}
+
+// A menu choice or --effect is written only after it is known to work.
+// None has no shader, so it can be written immediately. A real effect waits
+// for one frame. A missing file or a failed compile is not written, and the
+// previous file is left as it was.
+enum class EffectPersist { Skip, WriteNow, AfterFrame };
+
+inline EffectPersist effect_persist_plan(bool persist, bool failed, bool effect_on) {
+    if (!persist || failed)
+        return EffectPersist::Skip;
+    if (!effect_on)
+        return EffectPersist::WriteNow;
+    return EffectPersist::AfterFrame;
 }
 
 // mpv prints shader compile failures as error log lines. One of those is

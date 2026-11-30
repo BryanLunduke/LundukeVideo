@@ -108,6 +108,7 @@ MainWindow::MainWindow(const std::string &launch_effect) : video_(player_) {
     player_.signal_before_gl().connect(sigc::mem_fun(*this, &MainWindow::on_before_gl));
 
     state_conn_ = player_.signal_state().connect(sigc::mem_fun(*this, &MainWindow::on_player_state));
+    player_.signal_effects_idle().connect(sigc::mem_fun(*this, &MainWindow::on_effects_idle));
     frame_conn_ = player_.signal_frame().connect([this] {
         // Unmapped or unrealized draws are dropped, and mpv will not ask
         // again until this one is acknowledged. A one-shot retry covers that.
@@ -563,8 +564,10 @@ void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::
 
 void MainWindow::on_player_state() {
     if (player_.take_effect_failure()) {
-        // The shader did not load. This session plays with no effect. The
-        // saved choice is left alone so the next launch can try again.
+        // The shader did not load. This session plays with no effect. A choice
+        // that has not been confirmed is dropped, so a broken effect is not
+        // saved over the previous one.
+        save_when_ready_ = false;
         effect_ = VideoEffect::Off;
         sync_effect_menu();
     }
@@ -687,6 +690,42 @@ void MainWindow::sync_fullscreen_item() {
     fullscreen_item_.set_use_underline(true);
 }
 
+std::vector<std::string> MainWindow::shader_warm_paths() const {
+    const int scale = std::max(1, video_.get_scale_factor());
+    std::vector<std::string> paths;
+    for (const VideoEffect effect : {VideoEffect::Bw, VideoEffect::Color, VideoEffect::Vhs}) {
+        const std::string path = shader_file_for(effect, scale);
+        if (!path.empty())
+            paths.push_back(path);
+    }
+    return paths;
+}
+
+void MainWindow::on_effects_idle() {
+    if (effects_idle_scheduled_)
+        return;
+    effects_idle_scheduled_ = true;
+    auto alive = alive_;
+    Glib::signal_idle().connect_once([this, alive] {
+        effects_idle_scheduled_ = false;
+        if (!alive || !*alive)
+            return;
+        if (player_.take_shader_confirm() && save_when_ready_ && effect_ == save_target_) {
+            save_when_ready_ = false;
+            remember_effect();
+        }
+        if (!video_.get_realized() || video_.has_error() || !player_.has_file())
+            return;
+        // The compiler runs on this thread, at the size of this picture.
+        // A compile at another size does not make a switch at this size cheap.
+        video_.make_current();
+        const int scale = std::max(1, video_.get_scale_factor());
+        const int width = std::max(0, video_.get_allocated_width()) * scale;
+        const int height = std::max(0, video_.get_allocated_height()) * scale;
+        player_.warm_shaders(shader_warm_paths(), width, height);
+    });
+}
+
 std::string MainWindow::effect_state_path() const {
     return Glib::build_filename(Glib::get_user_data_dir(), "lunduke-video", "state");
 }
@@ -804,8 +843,17 @@ void MainWindow::apply_video_effect(VideoEffect effect, int scale, bool persist)
     // video track on libmpv 0.40 and blacks the picture out.
     if (player_.gl_ready() && (changed || failed))
         player_.apply_shaders();
-    if (persist && !failed)
+    if (failed)
+        save_when_ready_ = false;
+    else if (persist && effect_ == VideoEffect::Off) {
+        save_when_ready_ = false;
         remember_effect();
+    } else if (persist) {
+        // The compile happens later, inside the render. Write the file only
+        // after a frame has been drawn with this shader.
+        save_when_ready_ = true;
+        save_target_ = effect_;
+    }
 }
 
 bool MainWindow::on_configure_event(GdkEventConfigure *event) {

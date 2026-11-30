@@ -73,7 +73,9 @@ head-switch band along the bottom of the picture.
 The same names are in the
 .B Video Effect
 menu.
-The choice is saved and used on the next launch.
+The choice is saved after that shader has drawn a frame, and used on the
+next launch. A missing file or a shader that does not compile is not saved,
+and the previous choice stays.
 The effect is drawn on the video only. The control bar, menus, and seek bar
 are unchanged, including in fullscreen.
 .TP
@@ -88,8 +90,15 @@ an effect turns dumb mode off on the live renderer, and
 .B None
 turns it back on. The picture is not torn down to make that change.
 Bilinear scaling stays, and so do the other cheap settings (no dither, no
-deband, no correct-downscaling, no sigmoid or linear scaling), so the extra
-CPU is the shader. The cost grows with the window size.
+deband, no correct-downscaling, no sigmoid or linear scaling). While an
+effect is on, the intermediate framebuffer is
+.B rgba8
+instead of
+.BR auto .
+None restores
+.BR auto .
+The extra CPU is the shader. The cost grows with the window size.
+libmpv compiles a user shader on the thread that draws, inside that draw, and the compile follows the picture size. The first paint at a new size can hitch. After the first frame, Lunduke Video compiles each effect once while idle at that size, so a later change of effect at the same size does not pay that compile. A resize compiles again.
 Flicker, grain, and the VHS wobble and head-switch band advance only when a
 frame is drawn. Pausing does not keep redrawing.
 On llvmpipe, a 360p window stayed under one core for each effect, and a
