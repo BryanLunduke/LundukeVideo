@@ -1,3 +1,20 @@
+lunduke-video (1.1.0-9) unstable; urgency=medium
+
+  * H1: Switching a video effect no longer rebuilds the GL renderer.
+    gpu-dumb-mode is set on the live context. It is turned off before
+    shaders are set, and shaders are cleared before it is turned back on.
+    The picture stays up, including while paused.
+  * M1: On a software renderer an effect keeps the cheap GL settings
+    (bilinear scaling, no dither, no deband, no correct-downscaling, no
+    sigmoid or linear scaling), so the extra CPU is the shader.
+  * L1: Shader animation wraps the frame counter in integer math, so grain
+    does not fade after a few hours.
+  * L2: Rounded-corner and vignette smoothsteps use a defined edge order.
+  * L4: A shader that fails to load or compile is logged once, and that
+    session plays with no effect.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 21:45:00 +0000
+
 lunduke-video (1.1.0-8) unstable; urgency=medium
 
   * Optional CRT effects on the video picture only: black and white TV,

@@ -20,6 +20,12 @@ float lv_hash(float n) {
     return fract(sin(n) * 43758.5453123);
 }
 
+float lv_frame() {
+    // Casting the raw counter stops changing past the 24-bit mantissa.
+    int wrapped = frame - 4096 * (frame / 4096);
+    return float(wrapped);
+}
+
 vec2 lv_barrel(vec2 v) {
     vec2 cc = vec2(0.5) - v;
     float d = dot(cc, cc) * kCurvature;
@@ -69,7 +75,7 @@ float lv_round(vec2 uv, vec2 size) {
     vec2 p = (uv - vec2(0.5)) * size;
     vec2 q = abs(p) - (0.5 * size - vec2(radius));
     float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-    return smoothstep(1.25, -0.75, d);
+    return 1.0 - smoothstep(-0.75, 1.25, d);
 }
 
 vec4 hook() {
@@ -94,12 +100,12 @@ vec4 hook() {
     vec2 frag_px = HOOKED_pos * HOOKED_size;
     vec3 t = lv_scan(soft, frag_px.y);
     t = lv_mask(t, frag_px);
-    float flick = 1.0 + (lv_hash(float(frame) * 0.37) - 0.5) * 0.045;
+    float flick = 1.0 + (lv_hash(lv_frame() * 0.37) - 0.5) * 0.045;
     t *= flick;
 
     vec2 uv = HOOKED_pos;
     float dist = length((uv - vec2(0.5)) * vec2(1.06, 1.15));
-    float vig = smoothstep(1.05, 0.32, dist);
+    float vig = 1.0 - smoothstep(0.32, 1.05, dist);
     t *= mix(0.68, 1.0, vig);
     t += vec3(0.025 * (1.0 - dist) * (1.0 - dist));
     t *= lv_round(uv, HOOKED_size);

@@ -196,6 +196,7 @@ private:
     VideoEffect effect_ = VideoEffect::Off;
     int applied_scale_ = 0;
     bool save_effect_ = false;
+    bool effect_fail_logged_ = false;
     bool effect_save_logged_ = false;
     bool fullscreen_menu_valid_ = false;
     bool fullscreen_menu_state_ = false;

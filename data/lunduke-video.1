@@ -84,10 +84,12 @@ On a software OpenGL renderer (llvmpipe or softpipe) Lunduke Video sets
 mpv's
 .B gpu-dumb-mode
 so playback stays light. User shaders do not run in that mode, so choosing
-an effect turns dumb mode off and rebuilds the renderer, and
+an effect turns dumb mode off on the live renderer, and
 .B None
-turns it back on. Bilinear scaling stays in both cases. The shaders and the
-fuller GL path are extra CPU, and the cost grows with the window size.
+turns it back on. The picture is not torn down to make that change.
+Bilinear scaling stays, and so do the other cheap settings (no dither, no
+deband, no correct-downscaling, no sigmoid or linear scaling), so the extra
+CPU is the shader. The cost grows with the window size.
 Flicker, grain, and the VHS wobble and head-switch band advance only when a
 frame is drawn. Pausing does not keep redrawing.
 On llvmpipe, a 360p window stayed under one core for each effect, and a

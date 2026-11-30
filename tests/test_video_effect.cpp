@@ -9,6 +9,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #ifndef LUNDUKE_SHADER_SRC
 #define LUNDUKE_SHADER_SRC "data/shaders"
@@ -44,6 +45,23 @@ int main() {
     expect(std::string(video_effect_label(VideoEffect::Color)) == "CRT (Color TV)", "color label");
     expect(std::string(video_effect_label(VideoEffect::Vhs)) == "CRT (Color TV VHS)", "vhs label");
     expect(std::string(video_effect_label(VideoEffect::Off)) == "None", "none label");
+
+    std::vector<EffectGlAction> on_sw;
+    effect_gl_actions(true, true, on_sw);
+    expect(on_sw.size() == 3 && on_sw[0] == EffectGlAction::DumbOff && on_sw[1] == EffectGlAction::CheapSettings &&
+               on_sw[2] == EffectGlAction::ShadersSet,
+           "effect turns dumb mode off before the shader");
+    std::vector<EffectGlAction> off_sw;
+    effect_gl_actions(true, false, off_sw);
+    expect(off_sw.size() == 2 && off_sw[0] == EffectGlAction::ShadersClear && off_sw[1] == EffectGlAction::DumbOn,
+           "none clears the shader before dumb mode");
+    std::vector<EffectGlAction> on_hw;
+    effect_gl_actions(false, true, on_hw);
+    expect(on_hw.size() == 1 && on_hw[0] == EffectGlAction::ShadersSet, "a GPU only sets the shader");
+    expect(shader_log_is_failure("Shader compilation failed"), "compile failure");
+    expect(shader_log_is_failure("glsl: invalid"), "invalid glsl");
+    expect(!shader_log_is_failure("hwdec failed"), "other errors are not the shader");
+    expect(!shader_log_is_failure("shader loaded"), "a plain shader line is not a failure");
 
     expect(software_dumb_mode(true, false), "software without an effect uses dumb mode");
     expect(!software_dumb_mode(true, true), "an effect turns dumb mode off");
@@ -88,6 +106,10 @@ int main() {
         expect(source.find("//!HOOK OUTPUT") != std::string::npos, "OUTPUT hook");
         expect(source.find("//!BIND HOOKED") != std::string::npos, "BIND HOOKED");
         expect(source.find("vec4 hook()") != std::string::npos, "hook()");
+        expect(source.find("float lv_frame()") != std::string::npos, "wrapped frame counter");
+        expect(source.find("float(frame)") == std::string::npos, "frame is not cast directly");
+        expect(source.find("1.0 - smoothstep(-0.75, 1.25, d)") != std::string::npos, "rounded edge order");
+        expect(source.find("smoothstep(1.") == std::string::npos, "no reversed smoothstep");
         expect(source.find(marker) != std::string::npos, "pixel scale marker");
         expect(source.find("GPL-3.0-or-later") != std::string::npos, "shader license");
         expect(source.find(hooks[i]) != std::string::npos, "shader description");

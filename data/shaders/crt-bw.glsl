@@ -28,6 +28,14 @@ float lv_hash(float n) {
     return fract(sin(n) * 43758.5453123);
 }
 
+float lv_frame() {
+    // Casting the raw counter stops changing past the 24-bit mantissa.
+    // At 30 fps that is a few hours, and the grain freezes. Wrap in integers
+    // first so the value that becomes a float stays exact.
+    int wrapped = frame - 4096 * (frame / 4096);
+    return float(wrapped);
+}
+
 float lv_hash2(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
@@ -67,7 +75,7 @@ float lv_round(vec2 uv, vec2 size) {
     vec2 p = (uv - vec2(0.5)) * size;
     vec2 q = abs(p) - (0.5 * size - vec2(radius));
     float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-    return smoothstep(1.25, -0.75, d);
+    return 1.0 - smoothstep(-0.75, 1.25, d);
 }
 
 vec4 hook() {
@@ -90,14 +98,14 @@ vec4 hook() {
     t = lv_scan(t, y_px);
 
     vec2 grain_px = floor(HOOKED_pos * HOOKED_size / s);
-    float grain = lv_hash2(grain_px + vec2(float(frame) * 13.1, float(frame) * 7.7));
+    float grain = lv_hash2(grain_px + vec2(lv_frame() * 13.1, lv_frame() * 7.7));
     t += (grain - 0.5) * 0.05;
-    float flick = 1.0 + (lv_hash(float(frame) * 0.37) - 0.5) * 0.10;
+    float flick = 1.0 + (lv_hash(lv_frame() * 0.37) - 0.5) * 0.10;
     t *= flick;
 
     vec2 uv = HOOKED_pos;
     float dist = length((uv - vec2(0.5)) * vec2(1.08, 1.18));
-    float vig = smoothstep(1.02, 0.28, dist);
+    float vig = 1.0 - smoothstep(0.28, 1.02, dist);
     t *= mix(0.58, 1.0, vig);
     // Terminal ambientLight 0.2 * 0.2, a little lift in the middle.
     t += vec3(0.04 * (1.0 - dist) * (1.0 - dist));

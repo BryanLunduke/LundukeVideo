@@ -37,8 +37,9 @@ public:
 
     // Called on the GTK thread with the GL context current.
     // x11_display is the X11 Display* (XLibre). It is not used as a window.
-    // pixel_scale is the GTK scale factor. The window is told before the
-    // render context exists, because gpu-dumb-mode is fixed at creation.
+    // pixel_scale is the GTK scale factor. The window stages shader paths
+    // before the render context exists. gpu-dumb-mode can change later on
+    // that live context; rebuilding it drops the video track.
     bool init_gl(void *x11_display, int pixel_scale = 1);
     sigc::signal<void, int> signal_before_gl() { return signal_before_gl_; }
     // Frees the render context. The GL context must be current, except when
@@ -76,22 +77,15 @@ public:
     // time out waiting for a render. Audio keeps going.
     void set_video_suspended(bool suspended);
 
-    // Shader paths for the next render context, or for push_shaders().
-    // Empty means no effect. Safe before init_gl.
+    // Shader paths for the live context. Empty means no effect. Safe before
+    // init_gl; call apply_shaders() once the context exists.
     void set_pending_shaders(const std::vector<std::string> &paths);
-    bool software_renderer() const { return software_gl_; }
-    bool dumb_mode() const { return dumb_mode_; }
-    // True when a software renderer was created with the other dumb-mode
-    // value. The window rebuilds the GL context; the property is read at
-    // creation, and user shaders do not run while dumb mode is on.
-    bool restart_for_shaders() const;
-    // change-list glsl-shaders. Asynchronous. No-op before init_gl.
-    void push_shaders();
-    // Drop the render context and create it again. GL must be current.
-    bool restart_gl(int pixel_scale);
-    // One extra draw, including while paused, so a new shader is visible
-    // without a timer.
-    void request_redraw();
+    // Push the pending list. On a software renderer this also toggles
+    // gpu-dumb-mode without rebuilding the render context.
+    void apply_shaders();
+    // True once, after a shader failed to load or compile. The picture has
+    // already been put back to no effect for this session.
+    bool take_effect_failure();
 
     bool has_file() const { return has_file_; }
     // True from the load request until FILE_LOADED or a failed open.
@@ -127,7 +121,12 @@ private:
     void create_core();
     void destroy_mpv();
     void apply_software_gl_workaround();
+    void apply_software_gl_cheap(bool async_set);
     bool assign_shaders_sync();
+    void push_shaders();
+    void queue_dumb_mode(bool on);
+    void request_redraw();
+    void note_shader_failure(const std::string &why);
     void on_mpv_events();
     void on_request_frame();
     // True when the window should refresh. A time-pos tick inside the same
@@ -260,7 +259,8 @@ private:
     bool dumb_mode_ = false;
     bool shaders_wanted_ = false;
     bool force_draw_ = false;
-    void *x11_display_ = nullptr;
+    bool shader_fallback_ = false;
+    bool effect_failure_pending_ = false;
     std::vector<std::string> pending_shaders_;
     std::vector<std::string> applied_shaders_;
     sigc::signal<void, int> signal_before_gl_;

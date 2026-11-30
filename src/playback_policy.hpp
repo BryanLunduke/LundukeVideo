@@ -22,6 +22,22 @@ inline constexpr MpOption kBilinearScalers[] = {
     {"dscale", "bilinear"},
 };
 
+// gpu-dumb-mode is off while a video effect is on, because user shaders do
+// not run in that mode. These stay on so leaving dumb mode does not also
+// turn the expensive scaler, dither, and deband path back on. The shader is
+// the extra cost. Names exist on libmpv 0.37 and 0.40.
+inline constexpr MpOption kSoftwareGlCheap[] = {
+    {"scale", "bilinear"},
+    {"cscale", "bilinear"},
+    {"dscale", "bilinear"},
+    {"dither-depth", "no"},
+    {"deband", "no"},
+    {"correct-downscaling", "no"},
+    {"sigmoid-upscaling", "no"},
+    {"linear-upscaling", "no"},
+    {"linear-downscaling", "no"},
+};
+
 // Enough threads for 1080p without the default (one per core) frame pool.
 inline constexpr const char *kDecoderThreads = "4";
 

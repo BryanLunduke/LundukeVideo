@@ -355,6 +355,161 @@ static bool colored_blue(const Pixel &px) {
     return px.b > px.r + 25 && px.b > 40;
 }
 
+static bool video_selected(mpv_handle *mpv) {
+    char *vid = nullptr;
+    if (mpv_get_property(mpv, "vid", MPV_FORMAT_STRING, &vid) < 0 || !vid)
+        return false;
+    const bool selected = vid[0] != '\0' && std::strcmp(vid, "no") != 0;
+    mpv_free(vid);
+    return selected;
+}
+
+// None -> effect -> None on one render context. Destroying the context to
+// flip gpu-dumb-mode drops the video track on libmpv 0.40.
+static void test_live_switch(const std::string &media, const std::string &shader) {
+    std::setlocale(LC_NUMERIC, "C");
+    mpv_handle *mpv = mpv_create();
+    expect(mpv != nullptr, "switch mpv");
+    if (!mpv)
+        return;
+    mpv_set_option_string(mpv, "vo", "libmpv");
+    mpv_set_option_string(mpv, "ao", "null");
+    mpv_set_option_string(mpv, "hwdec", "no");
+    mpv_set_option_string(mpv, "terminal", "no");
+    mpv_set_option_string(mpv, "keep-open", "yes");
+    mpv_set_option_string(mpv, "loop-file", "inf");
+    mpv_set_option_string(mpv, "msg-level", "all=error");
+    expect(mpv_initialize(mpv) >= 0, "switch init");
+    mpv_set_property_string(mpv, "gpu-dumb-mode", "yes");
+    mpv_set_property_string(mpv, "scale", "bilinear");
+
+    mpv_opengl_init_params gl_init{};
+    gl_init.get_proc_address = gl_proc;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
+        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init},
+        {MPV_RENDER_PARAM_X11_DISPLAY, glXGetCurrentDisplay()},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+    mpv_render_context *ctx = nullptr;
+    expect(mpv_render_context_create(&ctx, mpv, params) >= 0, "switch context");
+    if (!ctx) {
+        mpv_terminate_destroy(mpv);
+        return;
+    }
+    const char *load[] = {"loadfile", media.c_str(), "replace", nullptr};
+    mpv_command(mpv, load);
+
+    GLuint tex = 0;
+    GLuint fbo = 0;
+    const int width = 320;
+    const int height = 180;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+
+    auto draw_for = [&](int ms, Pixel &px) {
+        int drawn = 0;
+        for (int t = 0; t < ms; t += 20) {
+            mpv_wait_event(mpv, 0);
+            const uint64_t flags = mpv_render_context_update(ctx);
+            if ((flags & MPV_RENDER_UPDATE_FRAME) == 0) {
+                usleep(20000);
+                continue;
+            }
+            mpv_opengl_fbo mpfbo{};
+            mpfbo.fbo = static_cast<int>(fbo);
+            mpfbo.w = width;
+            mpfbo.h = height;
+            int flip = 1;
+            int block = 0;
+            mpv_render_param draw[] = {
+                {MPV_RENDER_PARAM_OPENGL_FBO, &mpfbo},
+                {MPV_RENDER_PARAM_FLIP_Y, &flip},
+                {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
+                {MPV_RENDER_PARAM_INVALID, nullptr},
+            };
+            if (mpv_render_context_render(ctx, draw) >= 0) {
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+                px = read_pixel(width / 4, height / 2);
+                if ((px.r | px.g | px.b) != 0)
+                    ++drawn;
+            }
+            usleep(20000);
+        }
+        return drawn;
+    };
+
+    Pixel plain{};
+    const int plain_frames = draw_for(800, plain);
+    const bool plain_vid = video_selected(mpv);
+    std::cout << "switch none frames=" << plain_frames << " vid=" << plain_vid << " px " << plain.r << "," << plain.g
+              << "," << plain.b << "\n";
+    expect(plain_frames > 0, "none draws frames");
+    expect(plain_vid, "none keeps vid");
+    expect(colored_red(plain), "none is still color");
+
+    // Dumb mode off, then the cheap software-GL settings, then the shader.
+    // Same render context. The cheap settings have to still be set after
+    // dumb mode has settled, or the expensive path comes back with it.
+    expect(mpv_set_property_string(mpv, "gpu-dumb-mode", "no") >= 0, "dumb mode off");
+    expect(mpv_set_property_string(mpv, "scale", "bilinear") >= 0, "bilinear after dumb off");
+    expect(mpv_set_property_string(mpv, "dither-depth", "no") >= 0, "no dither");
+    expect(mpv_set_property_string(mpv, "deband", "no") >= 0, "no deband");
+    expect(mpv_set_property_string(mpv, "correct-downscaling", "no") >= 0, "no correct-downscaling");
+    expect(mpv_set_property_string(mpv, "sigmoid-upscaling", "no") >= 0, "no sigmoid");
+    expect(mpv_set_property_string(mpv, "linear-upscaling", "no") >= 0, "no linear up");
+    expect(mpv_set_property_string(mpv, "linear-downscaling", "no") >= 0, "no linear down");
+    const char *set[] = {"change-list", "glsl-shaders", "set", shader.c_str(), nullptr};
+    expect(mpv_command(mpv, set) >= 0, "set shader");
+    usleep(200000);
+    auto expect_prop = [&](const char *name, const char *want) {
+        char *value = nullptr;
+        const int err = mpv_get_property(mpv, name, MPV_FORMAT_STRING, &value);
+        const bool ok = err >= 0 && value && std::strcmp(value, want) == 0;
+        if (!ok)
+            std::cerr << name << " is '" << (value ? value : "") << "' not '" << want << "'\n";
+        expect(ok, name);
+        mpv_free(value);
+    };
+    expect_prop("scale", "bilinear");
+    expect_prop("dither-depth", "no");
+    expect_prop("deband", "no");
+    expect_prop("correct-downscaling", "no");
+    expect_prop("sigmoid-upscaling", "no");
+    expect_prop("linear-upscaling", "no");
+    expect_prop("linear-downscaling", "no");
+    Pixel effected{};
+    const int effect_frames = draw_for(800, effected);
+    const bool effect_vid = video_selected(mpv);
+    std::cout << "switch effect frames=" << effect_frames << " vid=" << effect_vid << " px " << effected.r << ","
+              << effected.g << "," << effected.b << "\n";
+    expect(effect_frames > 0, "effect draws frames");
+    expect(effect_vid, "effect keeps vid");
+    expect(gray(effected, 40), "effect is grayscale");
+
+    // Shaders cleared, then dumb mode back on.
+    const char *clr[] = {"change-list", "glsl-shaders", "clr", "", nullptr};
+    expect(mpv_command(mpv, clr) >= 0, "clear shader");
+    expect(mpv_set_property_string(mpv, "gpu-dumb-mode", "yes") >= 0, "dumb mode on");
+    Pixel restored{};
+    const int restored_frames = draw_for(800, restored);
+    const bool restored_vid = video_selected(mpv);
+    std::cout << "switch back frames=" << restored_frames << " vid=" << restored_vid << " px " << restored.r << ","
+              << restored.g << "," << restored.b << "\n";
+    expect(restored_frames > 0, "none again draws frames");
+    expect(restored_vid, "none again keeps vid");
+    expect(colored_red(restored), "none again is color");
+
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+    mpv_render_context_free(ctx);
+    mpv_terminate_destroy(mpv);
+}
+
 static void show(const char *name, const Shot &shot) {
     std::cout << name << " left " << shot.left.r << "," << shot.left.g << "," << shot.left.b << " right "
               << shot.right.r << "," << shot.right.g << "," << shot.right.b << "\n";
@@ -424,7 +579,7 @@ int main(int argc, char **argv) {
     expect(colored_red(vhs.left) && colored_blue(vhs.right), "vhs keeps red and blue");
 
     // Dumb mode drops user shaders. The same monochrome file must not gray the
-    // picture while it is on, which is why an effect rebuilds the context.
+    // picture while it is on. The mode is a live property, not a new context.
     const Shot dumb = render_shader(media, bw, true, 640, 360, "");
     show("bw-dumb", dumb);
     expect(dumb.ok, "dumb mode still loads");
@@ -521,6 +676,8 @@ int main(int argc, char **argv) {
             mpv_terminate_destroy(mpv);
         }
     }
+
+    test_live_switch(media, bw);
 
     unlink(media.c_str());
     gl_free(gl);

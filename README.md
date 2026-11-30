@@ -55,18 +55,18 @@ The shaders are mpv user shaders (`//!HOOK OUTPUT`) installed in `/usr/share/lun
 
 The barrel warp, scanline mix, grey weights, and flicker follow Lunduke Terminal's CRT formulas (GPL-3.0-or-later). Bloom is a short handful of samples instead of that terminal's wide blur, so the picture stays watchable.
 
-On llvmpipe and softpipe the player normally sets `gpu-dumb-mode`, which disables user shaders. Choosing an effect turns dumb mode off and rebuilds the GL renderer; **None** turns it back on. Bilinear scaling stays. The shaders, and the fuller GL path, are the extra CPU, and the cost grows with the window. Flicker, grain, wobble, and the head-switch band use mpv's `frame` counter. They move only when a frame is drawn. Pausing does not schedule redraws, so a paused picture stays at idle.
+On llvmpipe and softpipe the player normally sets `gpu-dumb-mode`, which disables user shaders. Choosing an effect turns dumb mode off on the renderer that is already drawing; **None** turns it back on. The GL context is not rebuilt, so the video track stays selected. Bilinear scaling stays, along with the other cheap settings (no dither, no deband, no correct-downscaling, no sigmoid or linear scaling). The shader is the extra CPU, and the cost grows with the window. Flicker, grain, wobble, and the head-switch band use mpv's frame counter, wrapped so it does not lose precision after a few hours. They move only when a frame is drawn. Pausing does not schedule redraws, so a paused picture stays at idle. A shader that fails to load or compile is logged once and the session plays with no effect.
 
-One llvmpipe measurement (30 fps test pattern, window sized to the video, percent of one core) was:
+One llvmpipe measurement with those cheap settings left on (30 fps test pattern, window sized to the video, percent of one core):
 
 | Effect | 360p | 1080p |
 | --- | --- | --- |
-| None | 23% | 152% |
-| CRT (Black and White TV) | 67% | 331% |
-| CRT (Color TV) | 82% | 332% |
-| CRT (Color TV VHS) | 68% | 330% |
+| None | 41% | 171% |
+| CRT (Black and White TV) | 72% | 326% |
+| CRT (Color TV) | 77% | 332% |
+| CRT (Color TV VHS) | 66% | 331% |
 
-Paused playback was 0% for every effect, including the three CRT looks. None stays in dumb mode, which is why it costs less. A 1080p effect is a few cores on a software renderer. A real GPU does this work on the card.
+Paused playback was 0% for every effect. None stays in dumb mode, which is why it is cheaper. With the cheap settings kept, a 1080p effect is still about twice None on this software renderer, and the rest of that gap is the shader. A real GPU does the shader on the card.
 
 ## Package
 
@@ -74,4 +74,4 @@ Paused playback was 0% for every effect, including the three CRT looks. None sta
 packaging/build-deb.sh
 ```
 
-That writes `packaging/debs/lunduke-video_1.1.0-8_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-8`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.
+That writes `packaging/debs/lunduke-video_1.1.0-9_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-9`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.

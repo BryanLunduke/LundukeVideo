@@ -562,6 +562,12 @@ void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::
 }
 
 void MainWindow::on_player_state() {
+    if (player_.take_effect_failure()) {
+        // The shader did not load. This session plays with no effect. The
+        // saved choice is left alone so the next launch can try again.
+        effect_ = VideoEffect::Off;
+        sync_effect_menu();
+    }
     const bool had = have_file_;
     const bool was_paused = was_paused_;
     const PlaybackSurface surface = playback_surface(player_.opening(), player_.has_file());
@@ -776,28 +782,29 @@ void MainWindow::apply_video_effect(VideoEffect effect, int scale, bool persist)
         sync_effect_menu();
 
     std::vector<std::string> paths;
+    bool failed = false;
     if (effect != VideoEffect::Off) {
         std::string path = shader_file_for(effect, scale);
-        if (path.empty())
-            lv_log("lunduke-video: missing shader for %s\n", video_effect_id(effect));
-        else
-            paths.push_back(std::move(path));
-    }
-    player_.set_pending_shaders(paths);
-    if (player_.gl_ready()) {
-        if (player_.restart_for_shaders()) {
-            // Dumb mode is chosen when the render context is created. User
-            // shaders do not run while it is on, so the boundary rebuilds GL.
-            if (video_.get_realized() && !video_.has_error()) {
-                video_.make_current();
-                player_.restart_gl(scale);
-                player_.request_redraw();
+        if (path.empty()) {
+            if (!effect_fail_logged_) {
+                effect_fail_logged_ = true;
+                lv_log("lunduke-video: video effect shader for %s is missing; using no effect for this session\n",
+                       video_effect_id(effect));
             }
-        } else if (changed) {
-            player_.push_shaders();
+            effect_ = VideoEffect::Off;
+            sync_effect_menu();
+            failed = true;
+        } else {
+            effect_fail_logged_ = false;
+            paths.push_back(std::move(path));
         }
     }
-    if (persist)
+    player_.set_pending_shaders(paths);
+    // gpu-dumb-mode changes on the live context. Rebuilding it drops the
+    // video track on libmpv 0.40 and blacks the picture out.
+    if (player_.gl_ready() && (changed || failed))
+        player_.apply_shaders();
+    if (persist && !failed)
         remember_effect();
 }
 

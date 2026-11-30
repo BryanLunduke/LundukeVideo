@@ -5,11 +5,14 @@
 // installed mpv shaders. No GTK and no libmpv, so the launch parser and the
 // unit tests can use it.
 
+#include "playback_policy.hpp"
+
 #include <cerrno>
 #include <fstream>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 // Off, not None: X11's None macro is 0, and the window includes Xlib.
 enum class VideoEffect { Off, Bw, Color, Vhs };
@@ -94,9 +97,44 @@ inline bool parse_video_effect(const std::string &text, VideoEffect &effect) {
 }
 
 // gpu-dumb-mode disables user shaders. It stays on for a software renderer
-// only while no effect is selected. A real GPU never uses it.
+// only while no effect is selected. A real GPU never uses it. The property
+// is changed on the live render context. Rebuilding that context drops the
+// video track on libmpv 0.40.
 inline bool software_dumb_mode(bool software_renderer, bool effect_on) {
     return software_renderer && !effect_on;
+}
+
+// Order of the live property updates. Dumb mode goes off before shaders are
+// set, and shaders are cleared before dumb mode goes back on. Cheap settings
+// are applied after dumb mode is off so they replace the expensive defaults
+// that come back with it.
+enum class EffectGlAction { DumbOff, CheapSettings, ShadersSet, ShadersClear, DumbOn };
+
+inline void effect_gl_actions(bool software, bool effect_on, std::vector<EffectGlAction> &steps) {
+    steps.clear();
+    if (effect_on) {
+        if (software) {
+            steps.push_back(EffectGlAction::DumbOff);
+            steps.push_back(EffectGlAction::CheapSettings);
+        }
+        steps.push_back(EffectGlAction::ShadersSet);
+        return;
+    }
+    steps.push_back(EffectGlAction::ShadersClear);
+    if (software)
+        steps.push_back(EffectGlAction::DumbOn);
+}
+
+// mpv prints shader compile failures as error log lines. One of those is
+// enough to drop the effect for the session.
+inline bool shader_log_is_failure(const char *text) {
+    if (!text || text[0] == '\0')
+        return false;
+    const bool about_shader = ascii_contains_ci(text, "shader") || ascii_contains_ci(text, "glsl");
+    if (!about_shader)
+        return false;
+    return ascii_contains_ci(text, "fail") || ascii_contains_ci(text, "error") ||
+           ascii_contains_ci(text, "invalid");
 }
 
 inline bool video_effect_is_dir(const char *path) {
