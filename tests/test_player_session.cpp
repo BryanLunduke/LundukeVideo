@@ -4,6 +4,7 @@
 // not need a GL context. Files are created with mkdtemp.
 
 #include "../src/player.hpp"
+#include "temp_dir.hpp"
 
 #include <glibmm/main.h>
 
@@ -24,10 +25,21 @@ static void expect(bool ok, const char *label) {
     }
 }
 
-static std::string make_temp_dir() {
-    char templ[] = "/tmp/lunduke-video-player-XXXXXX";
-    char *dir = mkdtemp(templ);
-    return dir ? dir : "";
+static bool write_y4m(const std::string &path) {
+    const int width = 160;
+    const int height = 120;
+    const int frames = 20;
+    const std::size_t frame_bytes = static_cast<std::size_t>(width * height * 3 / 2);
+    std::ofstream out(path, std::ios::binary);
+    if (!out)
+        return false;
+    out << "YUV4MPEG2 W" << width << " H" << height << " F10:1 Ip A1:1 C420\n";
+    const std::string frame(frame_bytes, '\0');
+    for (int i = 0; i < frames; ++i) {
+        out << "FRAME\n";
+        out.write(frame.data(), static_cast<std::streamsize>(frame.size()));
+    }
+    return out.good();
 }
 
 static bool write_wav(const std::string &path) {
@@ -108,7 +120,8 @@ int main() {
     setenv("LUNDUKE_VIDEO_VO", "null", 1);
     setenv("LUNDUKE_VIDEO_AO", "null", 1);
 
-    const std::string dir = make_temp_dir();
+    TempDir temp("/tmp/lunduke-video-player-XXXXXX");
+    const std::string dir = temp.path;
     expect(!dir.empty(), "temp dir");
     if (dir.empty())
         return 1;
@@ -186,6 +199,45 @@ int main() {
         expect(!session.player_.paused(), "space at eof plays");
         expect(session.player_.position() + 0.15 < end_pos || session.player_.position() < 0.4,
                "space at eof left the last frame");
+    }
+
+    {
+        Session session;
+        const std::string first = dir + "/a.y4m";
+        const std::string second = dir + "/b.y4m";
+        const std::string srt = dir + "/b.srt";
+        expect(write_y4m(first) && write_y4m(second), "y4m");
+        {
+            std::ofstream out(srt);
+            out << "1\n00:00:00,000 --> 00:00:01,000\nHello\n\n";
+        }
+        session.stop_on_file_ = true;
+        session.player_.load_playlist({first, second});
+        session.pump(3000);
+        session.stop_on_file_ = false;
+        expect(session.player_.playlist_count() >= 2, "two playlist items");
+        session.player_.playlist_next();
+        for (int i = 0; i < 30 && session.player_.playlist_pos() != 1; ++i)
+            session.pump(100);
+        expect(session.player_.playlist_pos() == 1, "on the second item");
+        if (!session.player_.paused())
+            session.player_.toggle_pause();
+        for (int i = 0; i < 20 && !session.player_.paused(); ++i)
+            session.pump(100);
+        session.player_.load_subtitle(srt);
+        for (int i = 0; i < 30 && session.player_.subtitle_tracks().empty(); ++i)
+            session.pump(100);
+        expect(!session.player_.subtitle_tracks().empty(), "external subtitle loaded");
+        session.player_.seek_relative(30);
+        session.pump(500);
+        session.player_.toggle_pause();
+        for (int i = 0; i < 20 && (session.player_.paused() || session.player_.position() > 1.0); ++i)
+            session.pump(100);
+        expect(session.player_.playlist_pos() == 1, "restart kept the current item");
+        expect(!session.player_.subtitle_tracks().empty(), "external subtitle survived restart");
+        expect(!session.player_.paused(), "restarted item is playing");
+        std::cout << "subs=" << session.player_.subtitle_tracks().size()
+                  << " pos=" << session.player_.playlist_pos() << " pause=" << session.player_.paused() << "\n";
     }
 
     {

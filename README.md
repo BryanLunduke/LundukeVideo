@@ -39,4 +39,4 @@ Drop files on the window, or use Open. More than one file is a playlist: the fir
 packaging/build-deb.sh
 ```
 
-That writes `packaging/debs/lunduke-video_1.1.0-3_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-3`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.
+That writes `packaging/debs/lunduke-video_1.1.0-4_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-4`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.

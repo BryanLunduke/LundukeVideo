@@ -3,6 +3,8 @@
 // Runs the built binary for help, version, unknown options, --display, and a
 // read-only home. The display and home checks need $DISPLAY (xvfb-run).
 
+#include "temp_dir.hpp"
+
 #include <glib.h>
 
 #include <sys/stat.h>
@@ -117,6 +119,9 @@ int main(int argc, char **argv) {
     const Result help = run_process(bin, {"--help"}, nullptr, nullptr, 3000, true);
     expect(help.code == 0 && help.out.find("Usage:") != std::string::npos, "--help");
     expect(help.out.find("standard input") != std::string::npos, "--help mentions stdin");
+    expect(help.out.find("--display") != std::string::npos, "--help mentions display");
+    expect(help.out.find("Other GTK options are not applied") != std::string::npos,
+           "--help does not claim every GTK option");
     expect(help.out.find("--version") != std::string::npos, "--help mentions version");
 
     const Result version = run_process(bin, {"--version"}, nullptr, nullptr, 3000, true);
@@ -156,6 +161,10 @@ int main(int argc, char **argv) {
             if (ro.err.find("recently used files") != std::string::npos)
                 std::cerr << ro.err << "\n";
             chmod(home, 0755);
+            remove_test_tree(home);
+            // A kill skips atexit. The per-user fallback is reused, not leaked
+            // as a new directory, and this test removes it afterwards.
+            remove_test_tree(std::string("/tmp/lunduke-video-data-") + std::to_string(getuid()));
             g_free(home);
         }
     } else {

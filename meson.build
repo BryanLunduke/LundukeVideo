@@ -78,7 +78,7 @@ test_media = executable(
   dependencies: [glibmm_dep, giomm_dep],
   install: false,
 )
-test('media_open', test_media)
+test('media_open', test_media, is_parallel: false)
 
 test_mpv = executable(
   'test_mpv_behavior',
@@ -102,7 +102,7 @@ test_cli = executable(
   dependencies: [glib_dep],
   install: false,
 )
-test('cli', test_cli, args: [lunduke_video.full_path()], timeout: 30)
+test('cli', test_cli, args: [lunduke_video.full_path()], timeout: 30, is_parallel: false)
 
 test(
   'no_qt',

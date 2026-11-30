@@ -114,6 +114,12 @@ private:
     std::string playlist_filename(int64_t id);
     void remember_start(int64_t id);
     std::string failed_path(int64_t id);
+    struct ExternalSub {
+        std::string path;
+        bool selected = false;
+    };
+    std::vector<ExternalSub> external_subtitles() const;
+    void restore_external_subtitles();
     bool can_control() const;
     void playlist_step(bool next);
     int command_loadfile(const char *path, const char *flags, const char *options);
@@ -159,6 +165,8 @@ private:
     LoadPause load_pause_;
     // playlist_entry_id -> path, captured at START_FILE.
     PlaylistPathTable entry_paths_;
+    // External subtitles to put back if a restart had to reload the file.
+    std::vector<ExternalSub> restore_subs_;
     int loaded_serial_ = 0;
     std::vector<Track> audio_;
     std::vector<Track> subs_;

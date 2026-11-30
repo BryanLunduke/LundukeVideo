@@ -4,6 +4,7 @@
 // and every file lives under a private temp directory.
 
 #include "../src/playback_policy.hpp"
+#include "temp_dir.hpp"
 
 #include <mpv/client.h>
 
@@ -25,10 +26,38 @@ static void expect(bool ok, const char *label) {
     }
 }
 
-static std::string make_temp_dir() {
-    char templ[] = "/tmp/lunduke-video-mpv-XXXXXX";
-    char *dir = mkdtemp(templ);
-    return dir ? dir : "";
+static int count_external_subs(mpv_handle *mpv) {
+    mpv_node node;
+    if (mpv_get_property(mpv, "track-list", MPV_FORMAT_NODE, &node) < 0)
+        return -1;
+    int count = 0;
+    if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+        for (int i = 0; i < node.u.list->num; ++i) {
+            const mpv_node &item = node.u.list->values[i];
+            if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list)
+                continue;
+            bool subtitle = false;
+            bool external = false;
+            auto *list = item.u.list;
+            for (int k = 0; k < list->num; ++k) {
+                const char *key = list->keys ? list->keys[k] : nullptr;
+                if (!key)
+                    continue;
+                const mpv_node &value = list->values[k];
+                if (std::strcmp(key, "type") == 0 && value.format == MPV_FORMAT_STRING && value.u.string)
+                    subtitle = std::strcmp(value.u.string, "sub") == 0;
+                else if (std::strcmp(key, "external") == 0 && value.format == MPV_FORMAT_FLAG)
+                    external = value.u.flag != 0;
+                else if (std::strcmp(key, "external-filename") == 0 && value.format == MPV_FORMAT_STRING &&
+                         value.u.string && value.u.string[0] != '\0')
+                    external = true;
+            }
+            if (subtitle && external)
+                ++count;
+        }
+    }
+    mpv_free_node_contents(&node);
+    return count;
 }
 
 static bool write_wav(const std::string &path, uint32_t frames) {
@@ -171,7 +200,8 @@ static bool wait_loaded(mpv_handle *mpv) {
 }
 
 int main() {
-    const std::string dir = make_temp_dir();
+    TempDir temp("/tmp/lunduke-video-mpv-XXXXXX");
+    const std::string dir = temp.path;
     expect(!dir.empty(), "temp dir");
     if (dir.empty())
         return 1;
@@ -180,6 +210,8 @@ int main() {
     const std::string empty = dir + "/empty.mp4";
     const std::string truncated = dir + "/truncated.mp4";
     const std::string video = dir + "/clip.y4m";
+    const std::string video2 = dir + "/next.y4m";
+    const std::string subtitle = dir + "/clip.srt";
     const std::string audio = dir + "/tone.wav";
     {
         std::ofstream out(corrupt, std::ios::binary);
@@ -191,6 +223,12 @@ int main() {
         out << "ftyp";
     }
     expect(write_y4m(video), "write y4m");
+    expect(write_y4m(video2), "write second y4m");
+    {
+        std::ofstream out(subtitle);
+        out << "1\n00:00:00,000 --> 00:00:01,000\nHello\n\n";
+        expect(static_cast<bool>(out), "write srt");
+    }
     expect(write_wav(audio, 8000), "write wav");
 
     mpv_handle *mpv = make_mpv();
@@ -256,9 +294,22 @@ int main() {
     }
     expect(pause == 0 && pos > 0.02, "pause then load plays");
 
-    // Pause, seek past the end, Space restarts from 0.
+    // Pause, seek past the end, Space restarts from 0 on the same item.
+    // An external subtitle has to still be there; reloading the entry drops it.
     expect(load(mpv, has_index, video.c_str(), "replace", "pause=no") >= 0, "load video");
+    expect(load(mpv, has_index, video2.c_str(), "append", nullptr) >= 0, "queue second video");
     expect(wait_loaded(mpv), "video loaded");
+    const char *next[] = {"playlist-next", "force", nullptr};
+    expect(mpv_command(mpv, next) >= 0, "move to the second item");
+    expect(wait_loaded(mpv), "second item loaded");
+    const char *sub_add[] = {"sub-add", subtitle.c_str(), "select", nullptr};
+    expect(mpv_command(mpv, sub_add) >= 0, "load external subtitle");
+    for (int i = 0; i < 10 && count_external_subs(mpv) < 1; ++i)
+        mpv_wait_event(mpv, 0.05);
+    expect(count_external_subs(mpv) == 1, "external subtitle is on the file");
+    int64_t index_before = -1;
+    mpv_get_property(mpv, "playlist-pos", MPV_FORMAT_INT64, &index_before);
+    expect(index_before == 1, "restart starts from the second item");
     flag = 1;
     mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &flag);
     for (int i = 0; i < 4; ++i)
@@ -275,12 +326,8 @@ int main() {
     const bool at_eof = playback_at_eof(eof != 0, idle != 0, pos, dur);
     expect(at_eof && pause != 0, "seek past end counts as eof while paused");
     expect(pause_toggle_at(at_eof, pause != 0) == PauseToggle::RestartAtZero, "space restarts");
-    int64_t index = 0;
-    mpv_get_property(mpv, "playlist-pos", MPV_FORMAT_INT64, &index);
-    char index_text[32];
-    std::snprintf(index_text, sizeof index_text, "%lld", static_cast<long long>(index));
-    const char *restart[] = {eof_restart_command(), index >= 0 ? index_text : eof_restart_target(), nullptr};
-    expect(mpv_command(mpv, restart) >= 0, "playlist-play-index");
+    const char *restart[] = {"seek", "0", eof_restart_seek_mode(), nullptr};
+    expect(mpv_command(mpv, restart) >= 0, "seek to 0 absolute");
     flag = 0;
     mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &flag);
     double restarted = -1;
@@ -296,6 +343,10 @@ int main() {
     }
     std::cout << "restarted pause=" << restarted_pause << " pos=" << restarted << "\n";
     expect(restarted_pause == 0 && restarted >= 0 && restarted + 0.2 < pos, "playback left the last frame");
+    int64_t index_after = -1;
+    mpv_get_property(mpv, "playlist-pos", MPV_FORMAT_INT64, &index_after);
+    expect(index_after == index_before, "restart stayed on the current item");
+    expect(count_external_subs(mpv) == 1, "external subtitle survived the restart");
 
     mpv_terminate_destroy(mpv);
     if (failures) {

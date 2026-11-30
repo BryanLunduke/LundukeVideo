@@ -96,6 +96,9 @@ int main() {
     expect(help_text.find("http") != std::string::npos, "help mentions urls");
     expect(help_text.find("standard input") != std::string::npos, "help says stdin is unsupported");
     expect(help_text.find("--display") != std::string::npos, "help mentions display");
+    expect(help_text.find("Other GTK options are not applied") != std::string::npos,
+           "help does not claim every GTK option");
+    expect(help_text.find("GTK options such as") == std::string::npos, "old GTK claim is gone");
 
     if (failures) {
         std::cerr << failures << " failure(s)\n";

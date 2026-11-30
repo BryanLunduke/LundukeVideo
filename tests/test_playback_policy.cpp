@@ -53,7 +53,7 @@ static void test_software_renderer() {
 static void test_seek_and_eof() {
     expect_str(absolute_seek_mode(true), "absolute+keyframes", "drag seek");
     expect_str(absolute_seek_mode(false), "absolute+exact", "release seek");
-    expect_str(eof_restart_seek_mode(), "absolute", "eof restart seek");
+    expect_str(eof_restart_seek_mode(), "absolute", "eof restart seeks to 0");
 
     expect(pause_toggle_at(true, true) == PauseToggle::RestartAtZero, "play at eof");
     expect(pause_toggle_at(true, false) == PauseToggle::Cycle, "pause during eof tail");
@@ -73,8 +73,6 @@ static void test_seek_and_eof() {
            "space while idle restarts");
     expect(pause_toggle_at(playback_at_eof(false, false, 12, 12), false) == PauseToggle::Cycle,
            "playing at the end still toggles");
-    expect_str(eof_restart_command(), "playlist-play-index", "restart replays the entry");
-    expect_str(eof_restart_target(), "current", "restart target");
     expect(kMinWindowWidth >= 480 && kMinWindowHeight >= 270, "minimum window");
 
     expect(resume_playback_after_seek(true, false), "seek away from eof resumes");

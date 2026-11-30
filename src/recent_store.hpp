@@ -2,12 +2,19 @@
 #pragma once
 
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/miscutils.h>
 
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
 #include <string>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 // True when `dir` exists and is writable, or when its nearest existing
 // parent is a writable directory (so the missing directories can be created).
@@ -45,22 +52,139 @@ inline std::string default_user_data_dir() {
     return Glib::build_filename(home, ".local/share");
 }
 
-// When the home data directory cannot be created, point XDG_DATA_HOME at a
-// private temp directory so GTK can start without the CRITICAL. Recent items
-// then live only for this process, which is all a read-only home allows.
-// Returns false when even that fallback could not be made.
+// One directory per user. A new launch reuses it, so a killed process does
+// not leave another lunduke-video-data-* folder behind. Older builds used
+// g_dir_make_tmp and those leftovers are removed at startup.
+inline std::string fallback_user_data_dir() {
+    return std::string("/tmp/lunduke-video-data-") + std::to_string(getuid());
+}
+
+inline std::string &owned_fallback_dir() {
+    static std::string path;
+    return path;
+}
+
+inline int &fallback_lock_fd() {
+    static int fd = -1;
+    return fd;
+}
+
+inline bool is_our_data_dir(const std::string &path) {
+    const std::string prefix = "/tmp/lunduke-video-data-";
+    if (path.compare(0, prefix.size(), prefix) != 0)
+        return false;
+    const std::string rest = path.substr(prefix.size());
+    if (rest.empty() || rest.find('/') != std::string::npos || rest.find("..") != std::string::npos)
+        return false;
+    struct stat st {};
+    if (lstat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+        return false;
+    return st.st_uid == getuid();
+}
+
+inline void remove_tree(const std::string &path) {
+    struct stat st {};
+    if (lstat(path.c_str(), &st) != 0)
+        return;
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+        unlink(path.c_str());
+        return;
+    }
+    DIR *dir = opendir(path.c_str());
+    if (dir) {
+        while (dirent *ent = readdir(dir)) {
+            if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0)
+                continue;
+            remove_tree(path + "/" + ent->d_name);
+        }
+        closedir(dir);
+    }
+    rmdir(path.c_str());
+}
+
+inline void remove_data_dir_if_ours(const std::string &path) {
+    if (is_our_data_dir(path))
+        remove_tree(path);
+}
+
+// g_dir_make_tmp("lunduke-video-data-XXXXXX") names. Not the per-user directory.
+inline bool is_stale_data_dir_name(const std::string &name) {
+    const std::string prefix = "lunduke-video-data-";
+    if (name.compare(0, prefix.size(), prefix) != 0)
+        return false;
+    const std::string rest = name.substr(prefix.size());
+    if (rest == std::to_string(getuid()) || rest.size() != 6)
+        return false;
+    for (char c : rest) {
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+inline void remove_stale_data_dirs() {
+    DIR *dir = opendir("/tmp");
+    if (!dir)
+        return;
+    while (dirent *ent = readdir(dir)) {
+        if (!is_stale_data_dir_name(ent->d_name))
+            continue;
+        remove_data_dir_if_ours(std::string("/tmp/") + ent->d_name);
+    }
+    closedir(dir);
+}
+
+// Drop the fallback when this process is the last one using it. A shared
+// lock is held while we run; the last exit takes an exclusive lock and
+// deletes the directory. A kill releases the lock and leaves the directory
+// for the next launch to reuse.
+inline void release_fallback_data_dir() {
+    const std::string path = owned_fallback_dir();
+    owned_fallback_dir().clear();
+    if (fallback_lock_fd() >= 0) {
+        flock(fallback_lock_fd(), LOCK_UN);
+        close(fallback_lock_fd());
+        fallback_lock_fd() = -1;
+    }
+    if (path.empty() || !is_our_data_dir(path))
+        return;
+    const std::string lock_path = path + "/.lock";
+    const int fd = open(lock_path.c_str(), O_RDWR);
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0)
+        remove_tree(path);
+    if (fd >= 0)
+        close(fd);
+}
+
+inline void release_fallback_data_dir_atexit() {
+    release_fallback_data_dir();
+}
+
+// When the home data directory cannot be created, point XDG_DATA_HOME at the
+// per-user fallback so GTK can start without the recent-files CRITICAL.
+// Returns false when even that directory could not be made.
 inline bool prepare_user_data_dir() {
     const std::string dir = default_user_data_dir();
     if (directory_creatable(dir))
         return true;
-    GError *error = nullptr;
-    gchar *tmp = g_dir_make_tmp("lunduke-video-data-XXXXXX", &error);
-    if (error)
-        g_error_free(error);
-    if (!tmp)
+    remove_stale_data_dirs();
+    const std::string fallback = fallback_user_data_dir();
+    if (g_mkdir_with_parents(fallback.c_str(), 0700) != 0 && !directory_creatable(fallback))
         return false;
-    g_setenv("XDG_DATA_HOME", tmp, TRUE);
-    g_free(tmp);
+    const std::string lock_path = fallback + "/.lock";
+    if (fallback_lock_fd() < 0) {
+        fallback_lock_fd() = open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
+        if (fallback_lock_fd() >= 0)
+            flock(fallback_lock_fd(), LOCK_SH);
+    }
+    g_setenv("XDG_DATA_HOME", fallback.c_str(), TRUE);
+    owned_fallback_dir() = fallback;
+    static bool registered = false;
+    if (!registered) {
+        std::atexit(release_fallback_data_dir_atexit);
+        registered = true;
+    }
     return directory_creatable(default_user_data_dir());
 }
 

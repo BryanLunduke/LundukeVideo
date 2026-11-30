@@ -134,7 +134,7 @@ inline const char *launch_help_text() {
         "FILE may be a path or a URI (file, http, https, sftp, smb).\n"
         "Reading from standard input (-) is not supported.\n"
         "An unknown option prints this help and exits.\n"
-        "GTK options such as --display DISPLAY are honored.\n"
+        "--display DISPLAY selects the X display. Other GTK options are not applied.\n"
         "\n"
         "Options:\n"
         "  -h, --help     Show this help and exit\n"

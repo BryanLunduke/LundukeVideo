@@ -70,6 +70,14 @@ static int run_load(mpv_handle *mpv, LoadfileCommand command) {
     return mpv_command(mpv, command.args);
 }
 
+struct UnlinkFile {
+    std::string path;
+    ~UnlinkFile() {
+        if (!path.empty())
+            unlink(path.c_str());
+    }
+};
+
 int main() {
     char templ[] = "/tmp/lunduke-video-loadfile-XXXXXX";
     const int fd = mkstemp(templ);
@@ -77,7 +85,9 @@ int main() {
     if (fd < 0)
         return 1;
     close(fd);
-    const std::string wav_path = templ;
+    UnlinkFile wav;
+    wav.path = templ;
+    const std::string wav_path = wav.path;
     expect(write_wav(wav_path), "write wav");
     const char *path = wav_path.c_str();
 
@@ -144,7 +154,6 @@ int main() {
     expect(rejected < 0, "mismatched loadfile shape is rejected");
 
     mpv_terminate_destroy(mpv);
-    unlink(path);
     if (failures) {
         std::cerr << failures << " failure(s)\n";
         return 1;

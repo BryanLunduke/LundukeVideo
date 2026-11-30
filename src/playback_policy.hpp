@@ -146,13 +146,12 @@ inline const char *absolute_seek_mode(bool dragging) {
     return dragging ? "absolute+keyframes" : "absolute+exact";
 }
 
+// keep-open leaves the current file loaded, including subtitles added with
+// sub-add. Seeking to 0 and unpausing restarts that item. Replaying it with
+// playlist-play-index reloads the file and drops those subtitles. "absolute"
+// is the same seek mode on libmpv 0.37 and 0.40, and it stays on the current
+// playlist entry rather than jumping back to item 0.
 inline const char *eof_restart_seek_mode() { return "absolute"; }
-
-// Restart command. A seek to 0 while the clock is already on the last frame
-// is ignored by libmpv (the file stays paused there, and eof-reached flips
-// on). Replaying the current playlist entry actually starts at 0.
-inline const char *eof_restart_command() { return "playlist-play-index"; }
-inline const char *eof_restart_target() { return "current"; }
 
 // The smallest window that still fits the control bar (time label, seek,
 // volume, fullscreen) without the buttons drawing on top of each other.

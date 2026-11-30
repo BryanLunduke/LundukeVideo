@@ -2,6 +2,7 @@
 
 #include "../src/media_open.hpp"
 #include "../src/recent_store.hpp"
+#include "temp_dir.hpp"
 
 #include <glib.h>
 
@@ -22,20 +23,45 @@ static void expect(bool ok, const char *label) {
     }
 }
 
-static std::string make_temp_dir() {
-    GError *error = nullptr;
-    gchar *dir = g_dir_make_tmp("lunduke-video-open-XXXXXX", &error);
-    if (error) {
-        std::cerr << "g_dir_make_tmp: " << error->message << "\n";
-        g_error_free(error);
+static void test_fallback_data_dir() {
+    TempDir home("/tmp/lunduke-video-ro-XXXXXX");
+    expect(!home.path.empty(), "read-only home");
+    if (home.path.empty())
+        return;
+    chmod(home.path.c_str(), 0555);
+    setenv("HOME", home.path.c_str(), 1);
+    unsetenv("XDG_DATA_HOME");
+    unsetenv("XDG_CACHE_HOME");
+    unsetenv("XDG_CONFIG_HOME");
+
+    const std::string stale = "/tmp/lunduke-video-data-AbC123";
+    mkdir(stale.c_str(), 0700);
+    {
+        std::ofstream marker(stale + "/marker");
+        marker << "x";
     }
-    std::string out = dir ? dir : "";
-    g_free(dir);
-    return out;
+
+    expect(prepare_user_data_dir(), "fallback data dir");
+    const std::string keep = fallback_user_data_dir();
+    const char *xdg = std::getenv("XDG_DATA_HOME");
+    expect(xdg && keep == xdg, "XDG_DATA_HOME is the per-user directory");
+    expect(g_file_test(keep.c_str(), G_FILE_TEST_IS_DIR), "per-user directory exists");
+    expect(!g_file_test(stale.c_str(), G_FILE_TEST_EXISTS), "stale data directory was removed");
+
+    expect(prepare_user_data_dir(), "second prepare reuses the directory");
+    expect(std::getenv("XDG_DATA_HOME") && keep == std::getenv("XDG_DATA_HOME"), "same directory on the next launch");
+
+    release_fallback_data_dir();
+    expect(!g_file_test(keep.c_str(), G_FILE_TEST_EXISTS), "data directory removed on exit");
+    unsetenv("XDG_DATA_HOME");
+    chmod(home.path.c_str(), 0755);
 }
 
 int main() {
-    const std::string dir = make_temp_dir();
+    test_fallback_data_dir();
+
+    TempDir root("/tmp/lunduke-video-open-XXXXXX");
+    const std::string dir = root.path;
     expect(!dir.empty(), "temp dir");
     if (dir.empty())
         return 1;

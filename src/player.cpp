@@ -487,27 +487,87 @@ void Player::refresh_end_state() {
         duration_ = value;
 }
 
+std::vector<Player::ExternalSub> Player::external_subtitles() const {
+    std::vector<ExternalSub> found;
+    if (!can_control())
+        return found;
+    mpv_node node;
+    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "track-list", MPV_FORMAT_NODE, &node) < 0)
+        return found;
+    if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+        for (int i = 0; i < node.u.list->num; ++i) {
+            const mpv_node &item = node.u.list->values[i];
+            if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list)
+                continue;
+            bool subtitle = false;
+            bool external = false;
+            bool selected = false;
+            const char *filename = nullptr;
+            auto *list = item.u.list;
+            for (int k = 0; k < list->num; ++k) {
+                const char *key = list->keys ? list->keys[k] : nullptr;
+                if (!key)
+                    continue;
+                const mpv_node &value = list->values[k];
+                if (std::strcmp(key, "type") == 0 && value.format == MPV_FORMAT_STRING && value.u.string)
+                    subtitle = std::strcmp(value.u.string, "sub") == 0;
+                else if (std::strcmp(key, "external") == 0 && value.format == MPV_FORMAT_FLAG)
+                    external = value.u.flag != 0;
+                else if (std::strcmp(key, "selected") == 0 && value.format == MPV_FORMAT_FLAG)
+                    selected = value.u.flag != 0;
+                else if (std::strcmp(key, "external-filename") == 0 && value.format == MPV_FORMAT_STRING)
+                    filename = value.u.string;
+            }
+            if (subtitle && external && filename && filename[0] != '\0')
+                found.push_back(ExternalSub{filename, selected});
+        }
+    }
+    mpv_free_node_contents(&node);
+    return found;
+}
+
+void Player::restore_external_subtitles() {
+    if (!can_control() || restore_subs_.empty())
+        return;
+    const std::vector<ExternalSub> subs = std::move(restore_subs_);
+    restore_subs_.clear();
+    for (const ExternalSub &sub : subs) {
+        const char *mode = sub.selected ? "select" : "auto";
+        const char *cmd[] = {"sub-add", sub.path.c_str(), mode, nullptr};
+        log_mpv(mpv_command(static_cast<mpv_handle *>(mpv_), cmd), "sub-add");
+    }
+}
+
 void Player::restart_from_start() {
     if (!can_control())
         return;
-    // A seek to 0 is a no-op once the clock is already on the last frame.
-    // Replaying the current playlist entry starts at 0 and keeps the queue.
+    // keep-open still has the file. A seek to 0 stays on this playlist item
+    // and keeps subtitles that were added with sub-add. playlist-play-index
+    // reloads the entry and those subtitles disappear.
     load_pause_.want_pause = false;
     load_pause_.loading = false;
-    int64_t pos = playlist_pos_;
-    if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "playlist-pos", MPV_FORMAT_INT64, &pos) >= 0)
-        playlist_pos_ = static_cast<int>(pos);
-    const char *target = eof_restart_target();
-    char index[32];
-    if (playlist_pos_ >= 0) {
-        std::snprintf(index, sizeof index, "%d", playlist_pos_);
-        target = index;
-    }
-    const char *cmd[] = {eof_restart_command(), target, nullptr};
-    int err = mpv_command(static_cast<mpv_handle *>(mpv_), cmd);
+    restore_subs_.clear();
+    const char *seek[] = {"seek", "0", eof_restart_seek_mode(), nullptr};
+    int err = mpv_command(static_cast<mpv_handle *>(mpv_), seek);
     if (err < 0) {
-        const char *seek[] = {"seek", "0", eof_restart_seek_mode(), nullptr};
-        err = mpv_command(static_cast<mpv_handle *>(mpv_), seek);
+        // Same item, not playlist index 0. Put the external subtitles back
+        // once the reloaded file reports FILE_LOADED.
+        restore_subs_ = external_subtitles();
+        int64_t pos = playlist_pos_;
+        if (mpv_get_property(static_cast<mpv_handle *>(mpv_), "playlist-pos", MPV_FORMAT_INT64, &pos) >= 0)
+            playlist_pos_ = static_cast<int>(pos);
+        char index[32];
+        const char *target = "current";
+        if (playlist_pos_ >= 0) {
+            std::snprintf(index, sizeof index, "%d", playlist_pos_);
+            target = index;
+        }
+        const char *replay[] = {"playlist-play-index", target, nullptr};
+        err = mpv_command(static_cast<mpv_handle *>(mpv_), replay);
+        log_mpv(err, "playlist-play-index");
+        if (err < 0)
+            restore_subs_.clear();
+    } else {
         log_mpv(err, "seek");
     }
     user_paused_ = false;
@@ -761,6 +821,7 @@ void Player::handle_event(void *raw) {
                 user_paused_ = true;
                 paused_ = true;
             }
+            restore_external_subtitles();
         }
         refresh_tracks();
         break;
