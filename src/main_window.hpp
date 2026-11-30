@@ -3,6 +3,7 @@
 
 #include <gtkmm.h>
 
+#include "error_queue.hpp"
 #include "playback_policy.hpp"
 #include "player.hpp"
 #include "video_area.hpp"
@@ -57,9 +58,13 @@ private:
     void rebuild_dynamic_menus();
     void clear_menu(Gtk::Menu &menu);
     void show_error(const std::string &message, bool already_logged = false);
+    void schedule_error_dialog();
+    void present_error_dialog();
     void apply_subtitle_margin();
     void remember_recent(const std::string &path);
     void sync_playlist_actions();
+    void ensure_minimum_size();
+    void set_dialog_folder(Gtk::FileChooser &dialog) const;
 
     void set_chrome_visible(bool visible);
     void schedule_hide();
@@ -134,6 +139,7 @@ private:
     sigc::connection render_watch_conn_;
 
     std::string opened_path_;
+    std::string last_local_folder_;
     std::string last_recent_path_;
     int remembered_serial_ = 0;
     std::string shown_base_;
@@ -144,7 +150,6 @@ private:
     bool volume_open_ = false;
     bool menu_open_ = false;
     bool updating_ui_ = false;
-    bool error_queued_ = false;
     bool was_paused_ = true;
     bool rebuilding_menu_ = false;
     bool seek_held_ = false;
@@ -154,5 +159,5 @@ private:
     gint64 seek_block_until_ = 0;
     TransportChrome play_chrome_{};
     std::string time_overlay_text_ = "0:00 / 0:00";
-    std::string queued_error_;
+    ErrorQueue errors_;
 };

@@ -31,6 +31,10 @@ and
 .BR https:// ,
 are passed to libmpv.
 An unknown option prints the usage text and exits with status 1, without a window.
+.PP
+Reading media from standard input
+.RB ( \- )
+is not supported.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
@@ -39,15 +43,65 @@ Print help and exit without opening a window.
 .B \-\-version
 Print the version and exit without opening a window.
 .TP
+.BI \-\-display " DISPLAY"
+X display to open. This is the standard GTK option. It is applied before the
+toolkit starts, so the window appears on that display.
+.TP
 .B \-\-
 The remaining arguments are files, even when they start with a dash.
+.SH KEYBOARD
+Keys apply while the window is focused.
+.B Space
+and
+.B Return
+apply only when the video or the window itself is focused, so a focused
+button can still be activated.
+.TP
+.B Space
+Play or pause. At the end of the file, including after a seek past the end,
+play starts again from the beginning.
+.TP
+.BR Return ", " Enter
+Toggle fullscreen.
+.TP
+.BR Left ", " Right
+Seek backward or forward by 5 seconds.
+.TP
+.BR Up ", " Down
+Raise or lower the volume.
+.TP
+.B f
+Toggle fullscreen.
+.TP
+.B Escape
+Leave fullscreen.
+.TP
+.B m
+Mute or unmute.
+.TP
+.BR "Page Down" ", " "Page Up"
+Next or previous playlist entry.
+.TP
+.B o
+Open a file.
+.TP
+.BR q ", " Ctrl+q
+Quit.
 .SH ENVIRONMENT
 .TP
 .B LUNDUKE_VIDEO_DEBUG
 When set to a non-empty value other than
 .BR 0 ,
-playback state and mpv's hardware-decoder probe messages are written to standard error.
-A normal run hides that probe noise.
+playback state and mpv's own log, including its hardware-decoder probe
+messages, are written to standard error.
+A normal run asks mpv for errors only, so those mpv lines are hidden.
+Driver libraries can still print their own lines, because that output does
+not go through mpv. libcuda, VDPAU, ALSA, and JACK are the usual ones.
+Standard error is not redirected.
+.TP
+.B DISPLAY
+X display. Overridden by
+.BR \-\-display .
 .SH FILES
 .TP
 .I /usr/share/applications/org.lunduke.LundukeVideo.desktop

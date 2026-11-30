@@ -19,6 +19,6 @@ Build-Depends: debhelper-compat (= 13),
 Package: lunduke-video
 Architecture: amd64
 Depends: ${shlibs:Depends}, ${misc:Depends}, librsvg2-common, desktop-file-utils, gtk-update-icon-cache
-Description: Lunduke Video, a simple GTK 3 video player for LCOS
- Lunduke Video plays video files on the XLibre desktop. It uses GTK 3 and
- libmpv, with no Qt.
+Description: Lunduke Video, a simple GTK 3 video and audio player for LCOS
+ Lunduke Video plays video and audio files on the XLibre desktop. It uses
+ GTK 3 and libmpv, with no Qt.

@@ -71,8 +71,15 @@ static int run_load(mpv_handle *mpv, LoadfileCommand command) {
 }
 
 int main() {
-    const char *path = "/tmp/lunduke-video-loadfile.wav";
-    expect(write_wav(path), "write wav");
+    char templ[] = "/tmp/lunduke-video-loadfile-XXXXXX";
+    const int fd = mkstemp(templ);
+    expect(fd >= 0, "mkstemp");
+    if (fd < 0)
+        return 1;
+    close(fd);
+    const std::string wav_path = templ;
+    expect(write_wav(wav_path), "write wav");
+    const char *path = wav_path.c_str();
 
     std::setlocale(LC_NUMERIC, "C");
     mpv_handle *mpv = mpv_create();

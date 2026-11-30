@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
+
 // Decisions the player and window share. Kept free of GTK and libmpv so the
 // playback tests can lock them without a display.
 
@@ -143,12 +148,160 @@ inline const char *absolute_seek_mode(bool dragging) {
 
 inline const char *eof_restart_seek_mode() { return "absolute"; }
 
-// keep-open leaves the player paused on the last frame. Play from there has
-// to start at 0 or mpv only repeats the tail of the file.
-inline PauseToggle pause_toggle_at(bool eof_reached, bool paused) {
-    if (eof_reached && paused)
+// Restart command. A seek to 0 while the clock is already on the last frame
+// is ignored by libmpv (the file stays paused there, and eof-reached flips
+// on). Replaying the current playlist entry actually starts at 0.
+inline const char *eof_restart_command() { return "playlist-play-index"; }
+inline const char *eof_restart_target() { return "current"; }
+
+// The smallest window that still fits the control bar (time label, seek,
+// volume, fullscreen) without the buttons drawing on top of each other.
+inline constexpr int kMinWindowWidth = 480;
+inline constexpr int kMinWindowHeight = 270;
+
+// eof-reached is not set when a paused file is seeked onto its last frame.
+// idle-active and a position at (or past) the duration are the same place:
+// Space has to start again from 0, or mpv sits on that frame.
+inline bool playback_at_eof(bool eof_reached, bool idle_active, double position, double duration) {
+    if (eof_reached || idle_active)
+        return true;
+    return duration > 0.0 && position >= duration;
+}
+
+// at_eof comes from playback_at_eof. A paused file at the end restarts.
+// Playing through the tail (not paused) still just toggles pause.
+inline PauseToggle pause_toggle_at(bool at_eof, bool paused) {
+    if (at_eof && paused)
         return PauseToggle::RestartAtZero;
     return PauseToggle::Cycle;
+}
+
+// Space pressed before FILE_LOADED. begin() clears any earlier request so
+// "pause, then open a new file" still starts that file playing (pause=no on
+// the load). A Space during the load flips want_pause, and FILE_LOADED
+// applies it.
+struct LoadPause {
+    bool loading = false;
+    bool want_pause = false;
+
+    void begin() {
+        loading = true;
+        want_pause = false;
+    }
+
+    void failed() {
+        loading = false;
+        want_pause = false;
+    }
+
+    // True when the key was consumed because nothing is loaded yet.
+    bool toggle(bool have_file) {
+        if (have_file || !loading)
+            return false;
+        want_pause = !want_pause;
+        return true;
+    }
+
+    // Called from FILE_LOADED. True means the file should be paused.
+    bool take_loaded_pause() {
+        loading = false;
+        const bool pause = want_pause;
+        want_pause = false;
+        return pause;
+    }
+};
+
+// Path of each playlist entry, keyed by mpv's playlist_entry_id. Filled from
+// MPV_EVENT_START_FILE and read from MPV_EVENT_END_FILE. The "path" property
+// has already moved on to the next item by the time the error is delivered.
+struct PlaylistPathTable {
+    void remember(int64_t id, const std::string &path) {
+        if (id < 0 || path.empty())
+            return;
+        for (auto &entry : entries) {
+            if (entry.first == id) {
+                entry.second = path;
+                return;
+            }
+        }
+        entries.emplace_back(id, path);
+    }
+
+    std::string path_for(int64_t id) const {
+        for (const auto &entry : entries) {
+            if (entry.first == id)
+                return entry.second;
+        }
+        return {};
+    }
+
+    void forget(int64_t id) {
+        std::vector<std::pair<int64_t, std::string>> kept;
+        for (const auto &entry : entries) {
+            if (entry.first != id)
+                kept.push_back(entry);
+        }
+        entries.swap(kept);
+    }
+
+    bool empty() const { return entries.empty(); }
+
+    std::vector<std::pair<int64_t, std::string>> entries;
+};
+
+inline std::string quote_media_path(const std::string &path) {
+    if (path.empty())
+        return "\"file\"";
+    return "\"" + path + "\"";
+}
+
+inline std::string could_not_play(const std::string &path, const std::string &reason) {
+    return "Could not play " + quote_media_path(path) + ": " + reason + ".";
+}
+
+// mpv's sub-margin-y is in scaled pixels at a reference height of 720.
+// The value N is drawn as N * (osd_height / 720) device pixels, where
+// osd_height is the video area in device pixels (widget height times the
+// HiDPI scale). Pass the clearance we want in device pixels and get the
+// property value back. A zero video height means the widget is not allocated
+// yet; the caller applies the margin again on resize.
+inline int subtitle_margin_mpv(int bar_px, int extra_px, int scale_factor, int video_height_px) {
+    const int scale = scale_factor > 1 ? scale_factor : 1;
+    const int bar = bar_px < 8 ? 56 : bar_px;
+    int desired = (bar + extra_px) * scale;
+    if (desired < 0)
+        desired = 0;
+    const int video_px = video_height_px > 0 ? video_height_px * scale : 0;
+    if (video_px <= 0 || desired == 0)
+        return 0;
+    const int limit = video_px / 3;
+    if (limit > 0 && desired > limit)
+        desired = limit;
+    const double scaled = static_cast<double>(desired) * 720.0 / static_cast<double>(video_px);
+    const int value = static_cast<int>(std::lround(scaled));
+    return value > 0 ? value : 0;
+}
+
+// Previous is off on the first entry. Next is off on the last. Both are off
+// when there is nothing to move through.
+inline void playlist_step_enabled(bool have_file, int pos, int count, bool &prev, bool &next) {
+    prev = have_file && pos > 0;
+    next = have_file && count > 0 && pos >= 0 && (pos + 1) < count;
+}
+
+// Folder the Open dialog should start in. A URL has no directory; do not
+// build one out of the URL. Fall back through the last local file, then the
+// Videos directory, then home.
+inline std::string choose_open_folder(bool current_is_local, const std::string &current_dir, bool current_ok,
+                                      const std::string &last_local_dir, bool last_ok, const std::string &videos_dir,
+                                      bool videos_ok, const std::string &home_dir) {
+    if (current_is_local && current_ok && !current_dir.empty())
+        return current_dir;
+    if (last_ok && !last_local_dir.empty())
+        return last_local_dir;
+    if (videos_ok && !videos_dir.empty())
+        return videos_dir;
+    return home_dir;
 }
 
 // A seek away from EOF should keep going when EOF itself, not the user,

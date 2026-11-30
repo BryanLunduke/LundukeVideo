@@ -8,6 +8,7 @@
 // LUNDUKE_VIDEO_DEBUG=1 prints playback state, overlay changes, and mpv's
 // own log, including hardware-decoder probes. A normal run asks mpv for
 // errors only (msg-level=all=error) and leaves the process stderr alone.
+// libcuda, VDPAU, ALSA, and JACK can still write their own lines.
 
 inline bool lunduke_video_debug() {
     const char *value = std::getenv("LUNDUKE_VIDEO_DEBUG");

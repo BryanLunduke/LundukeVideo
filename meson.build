@@ -20,7 +20,7 @@ x11_dep = dependency('x11')
 
 icon_installed = join_paths(get_option('prefix'), get_option('datadir'), 'icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg')
 
-executable(
+lunduke_video = executable(
   'lunduke-video',
   files(
     'src/main.cpp',
@@ -67,6 +67,42 @@ test_load = executable(
   install: false,
 )
 test('loadfile', test_load)
+
+glibmm_dep = dependency('glibmm-2.4')
+giomm_dep = dependency('giomm-2.4')
+glib_dep = dependency('glib-2.0')
+
+test_media = executable(
+  'test_media_open',
+  files('tests/test_media_open.cpp'),
+  dependencies: [glibmm_dep, giomm_dep],
+  install: false,
+)
+test('media_open', test_media)
+
+test_mpv = executable(
+  'test_mpv_behavior',
+  files('tests/test_mpv_behavior.cpp'),
+  dependencies: [mpv_dep],
+  install: false,
+)
+test('mpv_behavior', test_mpv, timeout: 60)
+
+test_player = executable(
+  'test_player_session',
+  files('tests/test_player_session.cpp', 'src/player.cpp'),
+  dependencies: [glibmm_dep, mpv_dep, epoxy_dep, x11_dep],
+  install: false,
+)
+test('player_session', test_player, timeout: 60)
+
+test_cli = executable(
+  'test_cli',
+  files('tests/test_cli.cpp'),
+  dependencies: [glib_dep],
+  install: false,
+)
+test('cli', test_cli, args: [lunduke_video.full_path()], timeout: 30)
 
 test(
   'no_qt',
