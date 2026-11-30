@@ -119,6 +119,12 @@ static void test_watchdog_and_chrome() {
     expect(playback_surface(true, false) == PlaybackSurface::Opening, "opening from an empty window");
     expect(playback_surface(false, true) == PlaybackSurface::Playing, "a loaded file is shown");
     expect(playback_surface(false, false) == PlaybackSurface::Empty, "nothing open");
+    expect(opening_label_needs_update(false, "", "long.mp4"), "first open paints the label");
+    expect(!opening_label_needs_update(true, "long.mp4", "long.mp4"), "the same opening name stays");
+    expect(opening_label_needs_update(true, "long.mp4", "http://127.0.0.1/y.mp4"),
+           "a new open repaints the opening label");
+    expect(opening_label_needs_update(false, "long.mp4", "http://127.0.0.1/y.mp4"),
+           "after playback the next open repaints the label");
     expect(recent_bookmark_is_media("video/mp4", "clip.mp4"), "video mime");
     expect(recent_bookmark_is_media("audio/mpeg", "tone.mp3"), "audio mime");
     expect(recent_bookmark_is_media("", "clip.mp4"), "missing mime uses the extension");

@@ -559,6 +559,10 @@ void MainWindow::on_player_state() {
         if (hide_conn_.connected())
             hide_conn_.disconnect();
     } else if (have_file_) {
+        // The opening label must be painted again on the next open. Leaving
+        // the flag set made a later open look unchanged.
+        empty_is_opening_ = false;
+        opening_label_.clear();
         empty_events_.hide();
         std::string path = player_.media_path();
         if (path.empty())
@@ -648,17 +652,19 @@ void MainWindow::sync_fullscreen_item() {
 }
 
 void MainWindow::show_opening(const std::string &base) {
-    if (empty_is_opening_ && shown_base_ == base)
+    if (!opening_label_needs_update(empty_is_opening_, opening_label_, base))
         return;
     empty_is_opening_ = true;
+    opening_label_ = base;
     empty_label_.set_markup("<span size='large'>" + Glib::Markup::escape_text("Opening " + base + "…") +
                             "</span>");
 }
 
 void MainWindow::show_empty_screen() {
-    if (!empty_is_opening_ && empty_label_.get_text() == "Open a video")
+    if (!empty_is_opening_ && opening_label_.empty() && empty_label_.get_text() == "Open a video")
         return;
     empty_is_opening_ = false;
+    opening_label_.clear();
     empty_label_.set_markup("<span size='large'>Open a video</span>");
 }
 

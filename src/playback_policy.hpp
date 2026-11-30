@@ -405,6 +405,13 @@ inline PlaybackSurface playback_surface(bool load_in_flight, bool has_file) {
     return PlaybackSurface::Empty;
 }
 
+// The center "Opening …" text remembers the name it last painted. The window
+// title is updated earlier, so comparing against that name skips the label.
+inline bool opening_label_needs_update(bool label_is_opening, const std::string &painted,
+                                       const std::string &requested) {
+    return !label_is_opening || painted != requested;
+}
+
 inline bool recent_mime_is_media(const std::string &mime) {
     return (mime.size() >= 6 && mime.compare(0, 6, "video/") == 0) ||
            (mime.size() >= 6 && mime.compare(0, 6, "audio/") == 0);

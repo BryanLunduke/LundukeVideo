@@ -1,3 +1,11 @@
+lunduke-video (1.1.0-7) unstable; urgency=medium
+
+  * V6-L1: The Opening label remembers the name it painted. Starting
+    playback clears that, so the next open, including a slow URL over a
+    file that is already playing, shows the new name.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 30 Nov 2026 19:40:00 +0000
+
 lunduke-video (1.1.0-6) unstable; urgency=medium
 
   * N1, N2: Hide video while minimized only when an audio track is selected.

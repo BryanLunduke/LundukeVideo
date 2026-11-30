@@ -159,6 +159,8 @@ private:
     bool recent_menu_filled_ = false;
     bool recent_watch_ready_ = false;
     bool empty_is_opening_ = false;
+    // Name last painted in the center Opening label. Not the window title.
+    std::string opening_label_;
     int remembered_serial_ = 0;
     std::string shown_base_;
     bool have_file_ = false;
