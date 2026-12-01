@@ -4,6 +4,7 @@
 #include <gtkmm.h>
 
 #include "error_queue.hpp"
+#include "menu_mnemonics.hpp"
 #include "playback_policy.hpp"
 #include "player.hpp"
 #include "video_area.hpp"
@@ -139,29 +140,29 @@ private:
     Gtk::Menu recent_menu_;
     Gtk::Menu subtitle_menu_;
     Gtk::Menu audio_menu_;
-    Gtk::MenuItem open_item_{"_Open File", true};
-    Gtk::MenuItem recent_item_{"Open _Recent", true};
+    Gtk::MenuItem open_item_{kMenuOpen, true};
+    Gtk::MenuItem recent_item_{kMenuRecent, true};
     Gtk::SeparatorMenuItem sep_file_;
-    Gtk::MenuItem play_item_{"Play", true};
-    Gtk::MenuItem next_item_{"_Next", true};
-    Gtk::MenuItem prev_item_{"Pre_vious", true};
-    Gtk::MenuItem fullscreen_item_{"_Fullscreen", true};
+    Gtk::MenuItem play_item_{kMenuPlay, true};
+    Gtk::MenuItem next_item_{kMenuNext, true};
+    Gtk::MenuItem prev_item_{kMenuPrevious, true};
+    Gtk::MenuItem fullscreen_item_{kMenuFullscreen, true};
     Gtk::Menu effect_menu_;
-    Gtk::MenuItem effect_item_{"Video _Effect", true};
+    Gtk::MenuItem effect_item_{kMenuEffect, true};
     Gtk::RadioMenuItem::Group effect_group_;
-    Gtk::RadioMenuItem effect_none_{effect_group_, "_None", true};
-    Gtk::RadioMenuItem effect_bw_{effect_group_, "CRT (_Black and White TV)", true};
-    Gtk::RadioMenuItem effect_color_{effect_group_, "CRT (_Color TV)", true};
-    Gtk::RadioMenuItem effect_vhs_{effect_group_, "CRT (Color TV _VHS)", true};
+    Gtk::RadioMenuItem effect_none_{effect_group_, kEffectNone, true};
+    Gtk::RadioMenuItem effect_bw_{effect_group_, kEffectBw, true};
+    Gtk::RadioMenuItem effect_color_{effect_group_, kEffectColor, true};
+    Gtk::RadioMenuItem effect_vhs_{effect_group_, kEffectVhs, true};
     Gtk::SeparatorMenuItem sep_playback_;
-    Gtk::MenuItem subtitle_item_{"_Subtitle Track", true};
-    Gtk::MenuItem audio_item_{"_Audio Track", true};
-    Gtk::MenuItem load_sub_item_{"_Load Subtitle File", true};
+    Gtk::MenuItem subtitle_item_{kMenuSubtitle, true};
+    Gtk::MenuItem audio_item_{kMenuAudio, true};
+    Gtk::MenuItem load_sub_item_{kMenuLoadSubtitle, true};
     Gtk::SeparatorMenuItem sep_tracks_;
-    Gtk::CheckMenuItem ontop_item_{"_Always on Top", true};
+    Gtk::CheckMenuItem ontop_item_{kMenuOnTop, true};
     Gtk::SeparatorMenuItem sep_window_;
-    Gtk::MenuItem about_item_{"_About", true};
-    Gtk::MenuItem quit_item_{"_Quit", true};
+    Gtk::MenuItem about_item_{kMenuAbout, true};
+    Gtk::MenuItem quit_item_{kMenuQuit, true};
 
     Glib::RefPtr<Gdk::Cursor> blank_cursor_;
     Glib::RefPtr<Gio::SimpleAction> next_action_;

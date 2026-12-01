@@ -1,3 +1,10 @@
+lunduke-video (1.1.0-12) unstable; urgency=medium
+
+  * The right-click menu gives each item its own mnemonic. Audio Track,
+    Always on Top, and About no longer all answer to A.
+
+ -- LCOS <lcos@lunduke.com>  Tue, 01 Dec 2026 18:20:00 +0000
+
 lunduke-video (1.1.0-11) unstable; urgency=medium
 
   * V10-H1: Shaders are compiled on demand again, inside the first draw

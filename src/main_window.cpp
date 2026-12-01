@@ -689,7 +689,7 @@ void MainWindow::sync_fullscreen_item() {
         return;
     fullscreen_menu_valid_ = true;
     fullscreen_menu_state_ = fullscreen_;
-    fullscreen_item_.set_label(fullscreen_ ? "Leave _Fullscreen" : "_Fullscreen");
+    fullscreen_item_.set_label(fullscreen_ ? kMenuLeaveFullscreen : kMenuFullscreen);
     fullscreen_item_.set_use_underline(true);
 }
 
@@ -924,7 +924,7 @@ void MainWindow::update_transport() {
                                        Gtk::ICON_SIZE_BUTTON);
     }
     if (chrome.set_label) {
-        play_item_.set_label(show_play ? "_Play" : "_Pause");
+        play_item_.set_label(show_play ? kMenuPlay : kMenuPause);
         play_item_.set_use_underline(true);
     }
     if (chrome.set_tooltip)

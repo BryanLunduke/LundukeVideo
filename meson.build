@@ -114,6 +114,13 @@ test_effect = executable(
 )
 test('video_effect', test_effect)
 
+test_menu = executable(
+  'test_menu_mnemonics',
+  files('tests/test_menu_mnemonics.cpp'),
+  install: false,
+)
+test('menu_mnemonics', test_menu)
+
 test_shader = executable(
   'test_shader_load',
   files('tests/test_shader_load.cpp'),
