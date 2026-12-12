@@ -1,8 +1,8 @@
-# Lunduke Video
+# Lunduke Video Player
 
-Lunduke Video is a simple, light, fast video player for LCOS, the Lunduke Computer Operating System.
+Lunduke Video Player is a simple, light, fast video player for LCOS, the Lunduke Computer Operating System.
 
-LCOS is Devuan excalibur / Debian 13 with the XFCE desktop on the XLibre X server. Lunduke Video is the player that lets LCOS drop Qt: it is GTK 3 and libmpv, and it does not link Qt.
+LCOS is Devuan excalibur / Debian 13 with the XFCE desktop on the XLibre X server. Lunduke Video Player is the player that lets LCOS drop Qt: it is GTK 3 and libmpv, and it does not link Qt.
 
 The window is a normal title bar plus the video. Playback controls fade in over the picture and hide again while it is playing. Video is drawn by libmpv's OpenGL render API into a `Gtk::GLArea`, with the X11 `Display` passed through so VA-API can use the same screen as XLibre.
 
@@ -76,4 +76,4 @@ Paused playback was 0% for every effect. None stays in dumb mode, which is why i
 packaging/build-deb.sh
 ```
 
-That writes `packaging/debs/lunduke-video_1.1.0-12_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-12`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.
+That writes `packaging/debs/lunduke-video_1.1.0-13_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-13`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.
