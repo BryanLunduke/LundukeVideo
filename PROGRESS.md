@@ -21,3 +21,16 @@ Version: 1.1.0-13 (master is 1.1.0-12; lcos-beta Packages index, Release Date Th
 ## Next
 
 - Build deb with -j2 in a clean env, run tests, screenshot window title on Xvfb :306+.
+
+## Commit 2: build and test results
+
+- Deb: packaging/debs/lunduke-video_1.1.0-13_amd64.deb (gitignored, kept locally)
+  SHA256 b0a461dbd00632528afae45f647fc61a5280924fcb64df8613b1e831c46d6898
+- Built with packaging/build-deb.sh under `env -i` (no inherited LD_LIBRARY_PATH), DISPLAY=:306 set explicitly, ninja limited to -j2 by a wrapper.
+- Build-host gaps worked around without system installs: libmpv-dev, dpkg-dev and fakeroot are not installed on the box, and the old pkg-110 libmpv.so shim now points at a missing /usr/lib/x86_64-linux-gnu/libmpv.so.2. Used a private copy of libmpv.so.2.5.0 (mpv 0.40.0-3+deb13u1) and its missing deps from an unpacked LCOS root, plus private copies of dpkg-dev/fakeroot tools, all under /workspace/lvp-rename/tools.
+- Meson tests: 12/12 OK.
+- desktop-file-validate: OK. Installed file list identical to the seeded 1.1.0-12 deb.
+- Depends identical to 1.1.0-12 except libmpv2 (>= 0.40.0) instead of (>= 0.29); this comes from libmpv2's own shlibs file.
+- On Xvfb :306 with xfwm4: window title "Lunduke Video Player" (1.1.0-12 showed "Lunduke Video"); About dialog title "About Lunduke Video Player", name "Lunduke Video Player". WM_CLASS stays "lunduke-video", "lunduke-video".
+- --version prints `lunduke-video 1.1.0`; --help starts `Usage: lunduke-video ...` (binary name, unchanged).
+- Screenshots: /workspace/lcos-app-reviews/lunduke-video-player-rename/
