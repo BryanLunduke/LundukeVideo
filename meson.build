@@ -18,7 +18,7 @@ epoxy_dep = dependency('epoxy')
 gdk_x11_dep = dependency('gdk-x11-3.0')
 x11_dep = dependency('x11')
 
-icon_installed = join_paths(get_option('prefix'), get_option('datadir'), 'icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg')
+icon_installed = join_paths(get_option('prefix'), get_option('datadir'), 'icons/hicolor/128x128/apps/org.lunduke.LundukeVideo.png')
 shader_dir = join_paths(get_option('prefix'), get_option('datadir'), 'lunduke-video/shaders')
 
 lunduke_video = executable(
@@ -151,10 +151,16 @@ install_data(
   install_dir: join_paths(get_option('datadir'), 'metainfo'),
 )
 
-install_data(
-  'data/icons/hicolor/scalable/apps/org.lunduke.LundukeVideo.svg',
-  install_dir: join_paths(get_option('datadir'), 'icons/hicolor/scalable/apps'),
-)
+# App icon: hicolor PNGs are authoritative (same as Lunduke Video Editor and Lunduke
+# Paint). No scalable SVG: GTK prefers SVG over PNG and would ignore the
+# hand-tuned 16/24/32 px drawings. Sources live in data/icons/source/.
+app_icon_sizes = ['16', '24', '32', '48', '64', '128', '256']
+foreach size : app_icon_sizes
+  install_data(
+    'data/icons/hicolor/' + size + 'x' + size + '/apps/org.lunduke.LundukeVideo.png',
+    install_dir: join_paths(get_option('datadir'), 'icons/hicolor/' + size + 'x' + size + '/apps'),
+  )
+endforeach
 
 install_man('data/lunduke-video.1')
 
