@@ -92,7 +92,7 @@ void force_wm_class();
 }  // namespace
 
 MainWindow::MainWindow(const std::string &launch_effect) : video_(player_) {
-    set_title("Lunduke Video");
+    set_title("Lunduke Video Player");
     set_default_size(960, 540);
     set_size_request(kMinWindowWidth, kMinWindowHeight);
     set_icon_name("org.lunduke.LundukeVideo");
@@ -552,7 +552,7 @@ void MainWindow::open_inputs(const std::vector<std::string> &inputs, const std::
     opened_path_ = targets.front();
     const bool remote = looks_like_uri(opened_path_);
     const auto base = media_display_name(opened_path_, remote);
-    set_title(base + " — Lunduke Video");
+    set_title(base + " — Lunduke Video Player");
     chip_label_.set_text(base);
     audio_title_.set_text(base);
     shown_base_ = base;
@@ -593,7 +593,7 @@ void MainWindow::on_player_state() {
         show_opening(base);
         if (base != shown_base_) {
             shown_base_ = base;
-            set_title(base + " — Lunduke Video");
+            set_title(base + " — Lunduke Video Player");
             chip_label_.set_text(base);
             audio_title_.set_text(base);
         }
@@ -617,7 +617,7 @@ void MainWindow::on_player_state() {
                 last_local_folder_ = Glib::path_get_dirname(path);
             if (base != shown_base_) {
                 shown_base_ = base;
-                set_title(base + " — Lunduke Video");
+                set_title(base + " — Lunduke Video Player");
                 chip_label_.set_text(base);
                 audio_title_.set_text(base);
             }
@@ -636,7 +636,7 @@ void MainWindow::on_player_state() {
             }
             if (title != shown_base_) {
                 shown_base_ = title;
-                set_title(title + " — Lunduke Video");
+                set_title(title + " — Lunduke Video Player");
                 chip_label_.set_text(title);
                 audio_title_.set_text(title);
             }
@@ -653,7 +653,7 @@ void MainWindow::on_player_state() {
         empty_events_.show();
         audio_events_.hide();
         show_empty_screen();
-        set_title("Lunduke Video");
+        set_title("Lunduke Video Player");
         shown_base_.clear();
         set_chrome_visible(false);
         if (hide_conn_.connected())
@@ -1123,7 +1123,7 @@ void MainWindow::show_about() {
     Gtk::AboutDialog dialog;
     dialog.set_transient_for(*this);
     dialog.set_modal(true);
-    dialog.set_program_name("Lunduke Video");
+    dialog.set_program_name("Lunduke Video Player");
     dialog.set_version(LUNDUKE_VIDEO_VERSION);
     dialog.set_comments("A simple, light, fast video player for LCOS.");
     dialog.set_copyright("Copyright 2026 Bryan Lunduke");

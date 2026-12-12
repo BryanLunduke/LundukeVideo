@@ -100,8 +100,8 @@ Installed-Size: ${SIZE}
 Maintainer: LCOS <lcos@lunduke.com>
 Homepage: https://lunduke.com
 Depends: ${SHLIBS_DEPS}, librsvg2-common, desktop-file-utils, gtk-update-icon-cache
-Description: Lunduke Video, a simple GTK 3 video and audio player for LCOS
- Lunduke Video plays video and audio files on the XLibre desktop. It uses
+Description: Lunduke Video Player, a simple GTK 3 video and audio player for LCOS
+ Lunduke Video Player plays video and audio files on the XLibre desktop. It uses
  GTK 3 and libmpv, with no Qt.
 CTRL
 

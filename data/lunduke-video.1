@@ -1,4 +1,4 @@
-.TH LUNDUKE-VIDEO 1 "November 2026" "1.1.0" "Lunduke Video"
+.TH LUNDUKE-VIDEO 1 "November 2026" "1.1.0" "Lunduke Video Player"
 .SH NAME
 lunduke-video \- play video and audio files
 .SH SYNOPSIS
@@ -83,7 +83,7 @@ are unchanged, including in fullscreen.
 .B \-\-
 The remaining arguments are files, even when they start with a dash.
 .SH VIDEO EFFECTS
-On a software OpenGL renderer (llvmpipe or softpipe) Lunduke Video sets
+On a software OpenGL renderer (llvmpipe or softpipe) Lunduke Video Player sets
 mpv's
 .B gpu-dumb-mode
 so playback stays light. User shaders do not run in that mode, so choosing
@@ -101,7 +101,7 @@ None restores
 The extra CPU is the shader. The cost grows with the window size.
 libmpv compiles a user shader on the thread that draws, inside the first
 draw that uses it. That first draw can hitch. Later draws of an effect
-already compiled in this session do not. Lunduke Video does not compile
+already compiled in this session do not. Lunduke Video Player does not compile
 shaders ahead of that draw.
 Flicker, grain, and the VHS wobble and head-switch band advance only when a
 frame is drawn. Pausing does not keep redrawing.

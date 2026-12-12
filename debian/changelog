@@ -1,3 +1,16 @@
+lunduke-video (1.1.0-13) unstable; urgency=medium
+
+  * Rename the user-visible app name from "Lunduke Video" to
+    "Lunduke Video Player", so it is clearly separate from Lunduke
+    Video Editor. Changed: the window title, the About dialog, the
+    application name, the .desktop Name, the AppStream metainfo name
+    and description, the man page, the package description, and the
+    README. Internal names are unchanged: the package lunduke-video,
+    the binary, the .desktop file name and app ID, the icon name, and
+    the config and data paths.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Fri, 11 Dec 2026 20:36:54 -0600
+
 lunduke-video (1.1.0-12) unstable; urgency=medium
 
   * The right-click menu gives each item its own mnemonic. Audio Track,

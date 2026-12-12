@@ -34,7 +34,7 @@ App::App()
 
 void App::on_startup() {
     Gtk::Application::on_startup();
-    Glib::set_application_name("Lunduke Video");
+    Glib::set_application_name("Lunduke Video Player");
     Glib::set_prgname("lunduke-video");
     // gtk_init capitalizes the program class ("Lunduke-video"). The desktop
     // file's StartupWMClass is the lowercase name, so set it again now, before
