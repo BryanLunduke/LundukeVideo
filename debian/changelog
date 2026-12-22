@@ -1,3 +1,14 @@
+lunduke-video (1.1.0-15) unstable; urgency=medium
+
+  * On llvmpipe and softpipe, None keeps fbo-format=rgba8, same as an
+    effect. 8-bit video looks unchanged. A real GPU still uses auto.
+  * Local files use a 48 MiB demuxer cache ahead and 16 MiB back.
+    http and https URLs keep 150 MiB ahead and 50 MiB back.
+  * Shader precompile is still not done: restoring None drops the
+    compiled path, so a later switch pays the first-draw cost again.
+
+ -- LCOS <lcos@lunduke.com>  Tue, 22 Dec 2026 19:10:00 +0000
+
 lunduke-video (1.1.0-14) unstable; urgency=medium
 
   * New application icon: concept C, a teal retro TV set with rabbit-ear

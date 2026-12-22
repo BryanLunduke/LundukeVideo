@@ -112,6 +112,17 @@ static void test_watchdog_and_chrome() {
     expect(!use_software_scalers("AMD Radeon RX 6800 (radeonsi, navi21, LLVM 15.0.7)"),
            "hardware keeps the normal scalers");
     expect(std::strcmp(kDecoderThreads, "4") == 0, "decoder thread cap");
+    expect(std::strcmp(kLocalDemuxerMaxBytes, "48MiB") == 0, "local forward cache");
+    expect(std::strcmp(kLocalDemuxerMaxBackBytes, "16MiB") == 0, "local back cache");
+    expect(std::strcmp(kNetworkDemuxerMaxBytes, "150MiB") == 0, "network forward cache");
+    expect(std::strcmp(kNetworkDemuxerMaxBackBytes, "50MiB") == 0, "network back cache");
+    expect(!media_is_http_url("/videos/clip.mp4"), "local path is not http");
+    expect(!media_is_http_url("file:///videos/clip.mp4"), "file URI is not http");
+    expect(media_is_http_url("https://example.com/a.mp4"), "https");
+    expect(media_is_http_url("HTTP://example.com/a.mp4"), "http case");
+    expect(std::strcmp(demuxer_max_bytes_for("/tmp/a.mp4"), kLocalDemuxerMaxBytes) == 0, "local uses small cache");
+    expect(std::strcmp(demuxer_max_bytes_for("https://example.com/a.webm"), kNetworkDemuxerMaxBytes) == 0,
+           "https keeps the larger cache");
     expect(suspend_video_decode(true, true), "minimize hides video when audio is selected");
     expect(!suspend_video_decode(true, false), "a video-only file keeps decoding while minimized");
     expect(!suspend_video_decode(false, true), "a visible window keeps video");
@@ -325,6 +336,11 @@ static void test_mpv_accepts_options() {
     expect(mpv_set_option_string(mpv, "terminal", "no") >= 0, "terminal");
     expect(mpv_set_option_string(mpv, "audio-fallback-to-null", "yes") >= 0, "audio fallback");
     expect(mpv_set_option_string(mpv, "vd-lavc-threads", kDecoderThreads) >= 0, "decoder threads");
+    expect(mpv_set_option_string(mpv, "demuxer-max-bytes", kLocalDemuxerMaxBytes) >= 0, "local demuxer bytes");
+    expect(mpv_set_option_string(mpv, "demuxer-max-back-bytes", kLocalDemuxerMaxBackBytes) >= 0, "local demuxer back");
+    expect(mpv_set_option_string(mpv, "demuxer-max-bytes", kNetworkDemuxerMaxBytes) >= 0, "network demuxer bytes");
+    expect(mpv_set_option_string(mpv, "demuxer-max-back-bytes", kNetworkDemuxerMaxBackBytes) >= 0,
+           "network demuxer back");
 
     const int init = mpv_initialize(mpv);
     if (init < 0)

@@ -53,9 +53,8 @@ int main() {
            "effect turns dumb mode off before the shader");
     std::vector<EffectGlAction> off_sw;
     effect_gl_actions(true, false, off_sw);
-    expect(off_sw.size() == 3 && off_sw[0] == EffectGlAction::ShadersClear && off_sw[1] == EffectGlAction::FboRestore &&
-               off_sw[2] == EffectGlAction::DumbOn,
-           "none clears the shader and restores the framebuffer before dumb mode");
+    expect(off_sw.size() == 2 && off_sw[0] == EffectGlAction::ShadersClear && off_sw[1] == EffectGlAction::DumbOn,
+           "none clears the shader and turns dumb mode back on");
     expect(effect_persist_plan(true, false, true) == EffectPersist::AfterFrame, "an effect is saved after a frame");
     expect(effect_persist_plan(true, false, false) == EffectPersist::WriteNow, "none is saved immediately");
     expect(effect_persist_plan(true, true, true) == EffectPersist::Skip, "a failed effect is not saved");

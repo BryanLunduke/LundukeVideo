@@ -147,6 +147,10 @@ void Player::create_core() {
     // Cap the decoder pool. The default is one thread per core, which holds
     // a frame per thread and dominates RSS at 1080p.
     set_option(mpv, "vd-lavc-threads", kDecoderThreads, false);
+    // Local files are the common case. An http(s) open raises the cap before
+    // the demuxer fills.
+    set_option(mpv, "demuxer-max-bytes", kLocalDemuxerMaxBytes, false);
+    set_option(mpv, "demuxer-max-back-bytes", kLocalDemuxerMaxBackBytes, false);
     set_option(mpv, "input-default-bindings", "no", false);
     set_option(mpv, "input-vo-keyboard", "no", false);
     set_option(mpv, "terminal", "no", false);
@@ -271,13 +275,10 @@ bool Player::init_gl(void *x11_display, int pixel_scale) {
     return true;
 }
 
-void Player::apply_software_gl_cheap(bool async_set, bool include_fbo) {
+void Player::apply_software_gl_cheap(bool async_set) {
     if (!can_control())
         return;
     for (const MpOption &option : kSoftwareGlCheap) {
-        const bool fbo = std::strcmp(option.name, "fbo-format") == 0;
-        if (fbo && !include_fbo)
-            continue;
         if (async_set) {
             set_string_async(option.name, option.value);
         } else {
@@ -286,19 +287,28 @@ void Player::apply_software_gl_cheap(bool async_set, bool include_fbo) {
             if (err < 0)
                 lv_log("lunduke-video: %s=%s failed: %s\n", option.name, option.value, mpv_error_string(err));
         }
-        if (fbo)
-            fbo_rgba8_ = true;
     }
 }
 
-void Player::restore_fbo_format(bool async_set) {
-    if (!software_gl_ || !fbo_rgba8_ || !can_control())
+void Player::apply_demuxer_cache(const std::string &path, bool async_set) {
+    if (!can_control())
         return;
-    if (async_set)
-        set_string_async("fbo-format", kFboFormatDefault);
-    else
-        mpv_set_property_string(static_cast<mpv_handle *>(mpv_), "fbo-format", kFboFormatDefault);
-    fbo_rgba8_ = false;
+    if (path.empty())
+        return;
+    const bool network = media_is_http_url(path);
+    if (network == demuxer_cache_network_)
+        return;
+    demuxer_cache_network_ = network;
+    const char *ahead = demuxer_max_bytes_for(path);
+    const char *back = demuxer_max_back_bytes_for(path);
+    if (async_set) {
+        set_string_async("demuxer-max-bytes", ahead);
+        set_string_async("demuxer-max-back-bytes", back);
+        return;
+    }
+    auto *mpv = static_cast<mpv_handle *>(mpv_);
+    mpv_set_property_string(mpv, "demuxer-max-bytes", ahead);
+    mpv_set_property_string(mpv, "demuxer-max-back-bytes", back);
 }
 
 void Player::apply_software_gl_workaround() {
@@ -324,7 +334,7 @@ void Player::apply_software_gl_workaround() {
         dumb_mode_ = dumb;
     lv_log("lunduke-video: software GL renderer (%s); gpu-dumb-mode=%s%s\n", text ? text : "unknown", value,
            dumb ? "" : " (video effect; user shaders do not run in dumb mode)");
-    apply_software_gl_cheap(false, shaders_wanted_);
+    apply_software_gl_cheap(false);
 }
 
 void Player::set_pending_shaders(const std::vector<std::string> &paths) {
@@ -355,10 +365,7 @@ void Player::apply_shaders() {
             queue_dumb_mode(true);
             break;
         case EffectGlAction::CheapSettings:
-            apply_software_gl_cheap(true, true);
-            break;
-        case EffectGlAction::FboRestore:
-            restore_fbo_format(true);
+            apply_software_gl_cheap(true);
             break;
         case EffectGlAction::ShadersSet:
         case EffectGlAction::ShadersClear:
@@ -399,7 +406,6 @@ void Player::note_shader_failure(const std::string &why) {
     // clear from calling back into this function.
     if (render_) {
         push_shaders();
-        restore_fbo_format(true);
         queue_dumb_mode(true);
     }
     signal_state_.emit();
@@ -727,6 +733,7 @@ bool Player::load_file(const std::string &path) {
     requested_path_ = path;
     queued_paths_.clear();
     queued_paths_.push_back(path);
+    apply_demuxer_cache(path, true);
     // A new load plays. This also drops a Space that belonged to a file that
     // never finished loading, so "pause, then open" does not start paused.
     load_pause_.begin();
@@ -1202,8 +1209,16 @@ bool Player::handle_event(void *raw) {
     case MPV_EVENT_START_FILE: {
         begin_file_transition();
         auto *start = static_cast<mpv_event_start_file *>(ev->data);
-        if (start)
+        if (start) {
             remember_start(start->playlist_entry_id);
+            std::string path = playlist_filename(start->playlist_entry_id);
+            if (path.empty())
+                path = observed_path_;
+            if (path.empty())
+                path = requested_path_;
+            if (!path.empty())
+                apply_demuxer_cache(path, true);
+        }
         return true;
     }
     case MPV_EVENT_END_FILE: {

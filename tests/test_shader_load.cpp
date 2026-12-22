@@ -494,11 +494,10 @@ static void test_live_switch(const std::string &media, const std::string &shader
     expect(gray(effected, 40), "effect is grayscale");
 
     const char *clr[] = {"change-list", "glsl-shaders", "clr", "", nullptr};
-    // Shaders cleared, then the framebuffer format, then dumb mode back on.
+    // Shaders cleared, then dumb mode back on. The rgba8 framebuffer stays.
     expect(mpv_command(mpv, clr) >= 0, "clear shader");
-    expect(mpv_set_property_string(mpv, "fbo-format", "auto") >= 0, "restore framebuffer");
     expect(mpv_set_property_string(mpv, "gpu-dumb-mode", "yes") >= 0, "dumb mode on");
-    expect_prop("fbo-format", "auto");
+    expect_prop("fbo-format", "rgba8");
     Pixel restored{};
     const int restored_frames = draw_for(800, restored);
     const bool restored_vid = video_selected(mpv);

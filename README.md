@@ -55,9 +55,11 @@ The shaders are mpv user shaders (`//!HOOK OUTPUT`) installed in `/usr/share/lun
 
 The barrel warp, scanline mix, grey weights, and flicker follow Lunduke Terminal's CRT formulas (GPL-3.0-or-later). Bloom is a short handful of samples instead of that terminal's wide blur, so the picture stays watchable.
 
-On llvmpipe and softpipe the player normally sets `gpu-dumb-mode`, which disables user shaders. Choosing an effect turns dumb mode off on the renderer that is already drawing; **None** turns it back on. The GL context is not rebuilt, so the video track stays selected. Bilinear scaling stays, along with the other cheap settings (no dither, no deband, no correct-downscaling, no sigmoid or linear scaling). While an effect is on, the intermediate framebuffer is `rgba8`; None puts it back to `auto`. The shader is the extra CPU, and the cost grows with the window. Flicker, grain, wobble, and the head-switch band use mpv's frame counter, wrapped so it does not lose precision after a few hours. They move only when a frame is drawn. Pausing does not schedule redraws, so a paused picture stays at idle. A shader that fails to load or compile is logged once and the session plays with no effect. That failure is not saved.
+On llvmpipe and softpipe the player normally sets `gpu-dumb-mode`, which disables user shaders. Choosing an effect turns dumb mode off on the renderer that is already drawing; **None** turns it back on. The GL context is not rebuilt, so the video track stays selected. Bilinear scaling stays, along with the other cheap settings (no dither, no deband, no correct-downscaling, no sigmoid or linear scaling). The intermediate framebuffer stays `rgba8` for None and for every effect. 8-bit video looks the same as mpv's default `rgba16f`. A real GPU keeps `fbo-format=auto`. The shader is the extra CPU, and the cost grows with the window. Flicker, grain, wobble, and the head-switch band use mpv's frame counter, wrapped so it does not lose precision after a few hours. They move only when a frame is drawn. Pausing does not schedule redraws, so a paused picture stays at idle. A shader that fails to load or compile is logged once and the session plays with no effect. That failure is not saved.
 
-libmpv compiles a user shader on the GL thread, inside the first draw that uses it. That draw can hitch once, about 50–200 ms, the first time each effect is shown. Later draws of an effect already compiled in this session do not. The player does not compile shaders ahead of that draw.
+libmpv compiles a user shader on the GL thread, inside the first draw that uses it. That draw can hitch once, about 50–200 ms, the first time each effect is shown. Later draws of an effect already compiled in this session do not. Clearing the shader, or turning dumb mode back on, drops that compiled path, so the next switch pays the first-draw cost again. An idle precompile that then restores None does not keep the compile, and the earlier attempt also blocked the GTK thread with synchronous libmpv calls. The player does not compile shaders ahead of the draw that uses them.
+
+Local files use a 48 MiB demuxer cache ahead and 16 MiB back. http and https URLs keep mpv's larger 150 MiB ahead and 50 MiB back.
 
 One llvmpipe measurement with those cheap settings left on (30 fps test pattern, window sized to the video, percent of one core):
 
@@ -68,7 +70,7 @@ One llvmpipe measurement with those cheap settings left on (30 fps test pattern,
 | CRT (Color TV) | 77% | 332% |
 | CRT (Color TV VHS) | 66% | 331% |
 
-Paused playback was 0% for every effect. None stays in dumb mode, which is why it is cheaper. With the cheap settings kept, a 1080p effect is still about twice None on this software renderer, and the rest of that gap is the shader. A real GPU does the shader on the card. That table does not include `fbo-format=rgba8`. On libmpv 0.40, rgba8 cut 1080p Color from 303% of one core to 265%, with no visible change.
+Paused playback was 0% for every effect. None stays in dumb mode, which is why it is cheaper. With the cheap settings kept, a 1080p effect is still about twice None on this software renderer, and the rest of that gap is the shader. A real GPU does the shader on the card. That table was measured before None used `fbo-format=rgba8`. On libmpv 0.40, rgba8 cut 1080p Color from 303% of one core to 265%, with no visible change.
 
 ## Package
 
@@ -76,4 +78,4 @@ Paused playback was 0% for every effect. None stays in dumb mode, which is why i
 packaging/build-deb.sh
 ```
 
-That writes `packaging/debs/lunduke-video_1.1.0-14_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-14`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.
+That writes `packaging/debs/lunduke-video_1.1.0-15_amd64.deb`. Dependencies come from `dpkg-shlibdeps`. `debian/` is a `3.0 (quilt)` source package (`dpkg-buildpackage`, package `lunduke-video`, Debian revision `1.1.0-15`). The program version stays 1.1.0. The upstream tarball is the tree without `debian/`, named `lunduke-video_1.1.0.orig.tar.gz`, and the unpacked directory is `lunduke-video-1.1.0`. `dpkg-buildpackage -us -uc -b` builds just the binary package from this git tree.

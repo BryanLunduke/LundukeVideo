@@ -24,8 +24,10 @@ inline constexpr MpOption kBilinearScalers[] = {
 
 // gpu-dumb-mode is off while a video effect is on, because user shaders do
 // not run in that mode. These stay on so leaving dumb mode does not also
-// turn the expensive scaler, dither, and deband path back on. fbo-format
-// rgba8 is in this list for the effect; None puts the format back to auto.
+// turn the expensive scaler, dither, and deband path back on. On a software
+// renderer the intermediate framebuffer stays rgba8 for None and for every
+// effect: 8-bit video looks the same as mpv's default rgba16f, and the
+// narrower buffer is cheaper to fill. A real GPU keeps fbo-format=auto.
 // Names exist on libmpv 0.37 and 0.40.
 inline constexpr MpOption kSoftwareGlCheap[] = {
     {"scale", "bilinear"},
@@ -40,7 +42,13 @@ inline constexpr MpOption kSoftwareGlCheap[] = {
     {"fbo-format", "rgba8"},
 };
 
-inline constexpr const char *kFboFormatDefault = "auto";
+// mpv defaults are 150 MiB ahead and 50 MiB back. Local files can re-read
+// from disk, so a smaller cap is enough for playback and seeking. http(s)
+// streams keep the larger cache.
+inline constexpr const char *kLocalDemuxerMaxBytes = "48MiB";
+inline constexpr const char *kLocalDemuxerMaxBackBytes = "16MiB";
+inline constexpr const char *kNetworkDemuxerMaxBytes = "150MiB";
+inline constexpr const char *kNetworkDemuxerMaxBackBytes = "50MiB";
 
 // Enough threads for 1080p without the default (one per core) frame pool.
 inline constexpr const char *kDecoderThreads = "4";
@@ -171,6 +179,33 @@ inline bool software_gl_renderer(const char *renderer) {
 // keep mpv's normal scalers.
 inline bool use_software_scalers(const char *renderer) {
     return software_gl_renderer(renderer);
+}
+
+// True for http:// and https://, including mixed case. Other schemes and
+// local paths use the smaller demuxer cache.
+inline bool media_is_http_url(const std::string &path) {
+    auto starts = [&](const char *prefix) {
+        std::size_t i = 0;
+        for (; prefix[i] != '\0'; ++i) {
+            if (i >= path.size())
+                return false;
+            char c = path[i];
+            if (c >= 'A' && c <= 'Z')
+                c = static_cast<char>(c - 'A' + 'a');
+            if (c != prefix[i])
+                return false;
+        }
+        return true;
+    };
+    return starts("http://") || starts("https://");
+}
+
+inline const char *demuxer_max_bytes_for(const std::string &path) {
+    return media_is_http_url(path) ? kNetworkDemuxerMaxBytes : kLocalDemuxerMaxBytes;
+}
+
+inline const char *demuxer_max_back_bytes_for(const std::string &path) {
+    return media_is_http_url(path) ? kNetworkDemuxerMaxBackBytes : kLocalDemuxerMaxBackBytes;
 }
 
 inline const char *absolute_seek_mode(bool dragging) {

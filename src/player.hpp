@@ -125,11 +125,11 @@ private:
     void create_core();
     void destroy_mpv();
     void apply_software_gl_workaround();
-    void apply_software_gl_cheap(bool async_set, bool include_fbo);
+    void apply_software_gl_cheap(bool async_set);
     bool assign_shaders_sync();
     void push_shaders();
     void queue_dumb_mode(bool on);
-    void restore_fbo_format(bool async_set);
+    void apply_demuxer_cache(const std::string &path, bool async_set);
     void request_redraw();
     void note_shader_failure(const std::string &why);
     void on_mpv_events();
@@ -271,7 +271,8 @@ private:
     // draw has been drained, because the compile error arrives as a log.
     bool shader_confirm_pending_ = false;
     bool shader_confirm_ready_ = false;
-    bool fbo_rgba8_ = false;
+    // Last demuxer cache choice. Startup options are the local cap.
+    bool demuxer_cache_network_ = false;
     std::vector<std::string> pending_shaders_;
     std::vector<std::string> applied_shaders_;
     sigc::signal<void, int> signal_before_gl_;

@@ -107,8 +107,8 @@ inline bool software_dumb_mode(bool software_renderer, bool effect_on) {
 // Order of the live property updates. Dumb mode goes off before shaders are
 // set, and shaders are cleared before dumb mode goes back on. Cheap settings,
 // including the rgba8 framebuffer, are applied after dumb mode is off. None
-// puts the framebuffer format back before dumb mode returns.
-enum class EffectGlAction { DumbOff, CheapSettings, ShadersSet, ShadersClear, FboRestore, DumbOn };
+// keeps rgba8 on a software renderer; only dumb mode comes back.
+enum class EffectGlAction { DumbOff, CheapSettings, ShadersSet, ShadersClear, DumbOn };
 
 inline void effect_gl_actions(bool software, bool effect_on, std::vector<EffectGlAction> &steps) {
     steps.clear();
@@ -121,10 +121,8 @@ inline void effect_gl_actions(bool software, bool effect_on, std::vector<EffectG
         return;
     }
     steps.push_back(EffectGlAction::ShadersClear);
-    if (software) {
-        steps.push_back(EffectGlAction::FboRestore);
+    if (software)
         steps.push_back(EffectGlAction::DumbOn);
-    }
 }
 
 // A menu choice or --effect is written only after it is known to work.
